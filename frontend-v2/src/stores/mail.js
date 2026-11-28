@@ -333,7 +333,7 @@ export const useMailStore = defineStore('mail', {
 
     async fetchMailboxLabels() {
       try {
-        const res = await fetch('/api/mailbox-labels')
+        const res = await fetch('/api/mailbox-labels', { cache: 'no-store' })
         if (!res.ok) return
         this.mailboxLabels = await res.json()
       } catch (e) {
@@ -363,11 +363,20 @@ export const useMailStore = defineStore('mail', {
       try {
         const res = await fetch(`/api/mailbox-labels/${labelId}`, { method: 'DELETE' })
         await assertOkJson(res, '移除分组失败')
-        if (this.selectedLabelId === labelId) {
+        if (Number(this.selectedLabelId) === Number(labelId)) {
           this.selectedLabelId = null
         }
-        await this.fetchMailboxLabels()
-        await this.fetchGroupedMailboxes()
+        this.mailboxLabels = (this.mailboxLabels || []).filter(l => Number(l.id) !== Number(labelId))
+        if (this.groupedData && Array.isArray(this.groupedData.groups)) {
+          this.groupedData.groups = this.groupedData.groups.filter(
+            g => Number(g.label_id) !== Number(labelId)
+          )
+        }
+        await Promise.all([
+          this.fetchMailboxLabels(),
+          this.fetchGroupedMailboxes(),
+          this.fetchDomains()
+        ])
         await this.fetchMails()
         await this.fetchCounts()
         this.notify('分组已移除')
@@ -416,7 +425,8 @@ export const useMailStore = defineStore('mail', {
     async fetchGroupedMailboxes(mode = this.groupingMode) {
       this.groupingMode = mode
       try {
-        const res = await fetch(`/api/mailboxes/grouped?mode=${mode}`)
+        const res = await fetch(`/api/mailboxes/grouped?mode=${mode}`, { cache: 'no-store' })
+        if (!res.ok) return
         this.groupedData = await res.json()
       } catch (e) {
         console.error('Failed to fetch grouped mailboxes', e)

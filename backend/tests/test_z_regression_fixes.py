@@ -1071,3 +1071,121 @@ def test_agent_allow_sync_policy_and_indexed_received_at_query():
             user = db.query(database.User).first()
             user.settings = original_settings
             db.commit()
+
+
+def test_deleting_default_and_custom_mailbox_labels_never_resurrects_or_retags():
+    client = _admin_client()
+
+    # 1. Custom label creation & deletion persists across full Maildir syncs.
+    created = client.post(
+        "/api/mailbox-labels",
+        headers=fixtures.CSRF_HEADERS,
+        json={"name": "ceshi", "description": "", "color": "#C84B31"},
+    )
+    assert created.status_code == 200
+    ceshi_id = created.json()["id"]
+
+    del_custom = client.delete(f"/api/mailbox-labels/{ceshi_id}", headers=fixtures.CSRF_HEADERS)
+    assert del_custom.status_code == 200
+    main._last_sync_ts = 0.0
+    after_custom = client.get("/api/mailbox-labels").json()
+    assert all(lbl["name"] != "ceshi" for lbl in after_custom)
+
+    # 2. Deleting a built-in default label (even one containing local mailboxes) must NOT resurrect
+    #    the deleted label or forcibly re-tag those mailboxes on subsequent syncs.
+    with database.SessionLocal() as db:
+        saved_labels = [
+            {
+                "name": l.name,
+                "description": l.description,
+                "icon": l.icon,
+                "color": l.color,
+                "sort_order": l.sort_order,
+                "mb_ids": [m.id for m in l.mailboxes],
+            }
+            for l in db.query(database.MailboxLabel).all()
+        ]
+
+    try:
+        labels_now = client.get("/api/mailbox-labels").json()
+        core_lbl = next((l for l in labels_now if l["name"] == "核心日常与管理"), None)
+        alert_lbl = next((l for l in labels_now if l["name"] == "监控与运维告警"), None)
+        assert core_lbl is not None and alert_lbl is not None
+
+        # Ensure a local mailbox in Maildir belongs ONLY to 核心日常与管理 before deleting that group.
+        local_dir = os.path.join(fixtures._VMAIL_DIR, "policytest.org", "grpdelcheck", "Maildir", "new")
+        os.makedirs(local_dir, exist_ok=True)
+        with database.SessionLocal() as db:
+            main.sync_maildir_to_db(db, force=True, sync_external=False)
+            local_mb = db.query(database.Mailbox).filter_by(address="grpdelcheck@policytest.org").first()
+            assert local_mb is not None
+            local_mb_id = local_mb.id
+            assert any(l.id == core_lbl["id"] for l in local_mb.labels)
+
+        del_core = client.delete(f"/api/mailbox-labels/{core_lbl['id']}", headers=fixtures.CSRF_HEADERS)
+        assert del_core.status_code == 200
+        del_alert = client.delete(f"/api/mailbox-labels/{alert_lbl['id']}", headers=fixtures.CSRF_HEADERS)
+        assert del_alert.status_code == 200
+
+        # Force full Maildir sync immediately (simulating >2s elapsed before UI refetch).
+        main._last_sync_ts = 0.0
+        labels_after = client.get("/api/mailbox-labels").json()
+        after_names = {l["name"] for l in labels_after}
+        assert "核心日常与管理" not in after_names
+        assert "监控与运维告警" not in after_names
+
+        main._last_sync_ts = 0.0
+        grouped = client.get("/api/mailboxes/grouped?mode=tags").json()
+        group_names = [g["name"] for g in grouped["groups"]]
+        assert "核心日常与管理" not in group_names
+        assert "监控与运维告警" not in group_names
+
+        unassigned_grp = next((g for g in grouped["groups"] if g["label_id"] == 0), None)
+        assert unassigned_grp is not None
+        assert any(m["id"] == local_mb_id for m in unassigned_grp["mailboxes"])
+
+        # 3. Explicitly unassigning all groups from an existing local mailbox also sticks across syncs.
+        ai_lbl = next((l for l in labels_after if l["name"] == "AI Agent 自动化"), None)
+        if ai_lbl:
+            assert client.patch(
+                f"/api/mailboxes/{local_mb_id}/metadata",
+                headers=fixtures.CSRF_HEADERS,
+                json={"label_ids": [ai_lbl["id"]]},
+            ).status_code == 200
+            assert client.patch(
+                f"/api/mailboxes/{local_mb_id}/metadata",
+                headers=fixtures.CSRF_HEADERS,
+                json={"label_ids": []},
+            ).status_code == 200
+            with database.SessionLocal() as db:
+                main.sync_maildir_to_db(db, force=True, sync_external=False)
+                refreshed = db.get(database.Mailbox, local_mb_id)
+                assert refreshed.labels == []
+    finally:
+        with database.SessionLocal() as db:
+            existing_by_name = {l.name: l for l in db.query(database.MailboxLabel).all()}
+            for item in saved_labels:
+                lbl = existing_by_name.get(item["name"])
+                if not lbl:
+                    user = db.query(database.User).first()
+                    lbl = database.MailboxLabel(
+                        user_id=user.id,
+                        name=item["name"],
+                        description=item["description"],
+                        icon=item["icon"],
+                        color=item["color"],
+                        sort_order=item["sort_order"],
+                    )
+                    db.add(lbl)
+                    db.flush()
+                    existing_by_name[item["name"]] = lbl
+                existing_mbs = {
+                    r[0]
+                    for r in db.query(database.MailboxLabelMapping.mailbox_id)
+                    .filter_by(label_id=lbl.id)
+                    .all()
+                }
+                for mid in item["mb_ids"]:
+                    if mid not in existing_mbs and db.get(database.Mailbox, mid):
+                        db.add(database.MailboxLabelMapping(mailbox_id=mid, label_id=lbl.id))
+            db.commit()

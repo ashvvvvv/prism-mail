@@ -237,6 +237,12 @@ const handleDeleteMailbox = async (mb) => {
 }
 
 // Drag & Drop Reorder + Mailbox Move/Copy
+let dragBlockedByControl = false
+
+const markRowPointerTarget = (evt) => {
+  dragBlockedByControl = Boolean(evt.target?.closest?.('button, a, input'))
+}
+
 const canDragDesktop = () => typeof window !== 'undefined' && window.innerWidth >= 1024
 
 const canReorderGroup = (grp) => {
@@ -244,6 +250,7 @@ const canReorderGroup = (grp) => {
 }
 
 const resetDragState = () => {
+  dragBlockedByControl = false
   dragMode.value = null
   draggingGroupId.value = null
   groupDropTargetId.value = null
@@ -253,7 +260,8 @@ const resetDragState = () => {
 }
 
 const handleGroupDragStart = (evt, grp) => {
-  if (!canReorderGroup(grp)) {
+  if (dragBlockedByControl || !canReorderGroup(grp)) {
+    dragBlockedByControl = false
     evt.preventDefault()
     return
   }
@@ -268,6 +276,11 @@ const handleGroupDragStart = (evt, grp) => {
 }
 
 const handleMailboxDragStart = (evt, mb, grp) => {
+  if (dragBlockedByControl) {
+    dragBlockedByControl = false
+    evt.preventDefault()
+    return
+  }
   evt.stopPropagation()
   dragMode.value = 'mailbox'
   currentDragPayload = { mailbox: mb, sourceLabelId: grp.label_id || null }
@@ -559,6 +572,7 @@ const saveMailboxSettings = async () => {
             <!-- Group Row -->
             <div
               :draggable="canReorderGroup(grp)"
+              @mousedown="markRowPointerTarget($event)"
               @dragstart="handleGroupDragStart($event, grp)"
               @dragend="resetDragState"
               @click="handleSelectGroup(grp)"
@@ -664,6 +678,7 @@ const saveMailboxSettings = async () => {
                 v-for="mb in grp.mailboxes"
                 :key="`${grp.group_id}_${mb.id}`"
                 :draggable="canDragDesktop()"
+                @mousedown="markRowPointerTarget($event)"
                 @dragstart="handleMailboxDragStart($event, mb, grp)"
                 @dragend="resetDragState"
                 @click.stop="handleSelectMailbox(mb)"

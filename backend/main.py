@@ -1011,29 +1011,30 @@ def sync_maildir_to_db(
             db.add(user)
             db.commit()
 
-        # Ensure default business groups and labels exist (batched into 2 queries)
+        # Seed default business groups and labels ONLY ONCE on initial bootstrap,
+        # so user-deleted default groups never silently resurrect on subsequent syncs.
         default_groups = [
             {"name": "核心日常与管理", "icon": "Shield", "color": "#6366f1", "sort_order": 1},
             {"name": "监控与运维告警", "icon": "Activity", "color": "#f59e0b", "sort_order": 2},
             {"name": "AI Agent 自动化", "icon": "Bot", "color": "#a855f7", "sort_order": 3},
             {"name": "账单与财务结算", "icon": "CreditCard", "color": "#10b981", "sort_order": 4},
         ]
+        u_settings = dict(user.settings or {})
+        if not u_settings.get("default_labels_initialized"):
+            has_existing = (
+                db.query(MailboxLabel.id).first() is not None
+                or db.query(MailboxGroup.id).first() is not None
+            )
+            if not has_existing:
+                for dg in default_groups:
+                    db.add(MailboxGroup(user_id=user.id, **dg))
+                    db.add(MailboxLabel(user_id=user.id, **dg))
+            u_settings["default_labels_initialized"] = True
+            user.settings = u_settings
+            db.commit()
+
         grp_by_name = {g.name: g for g in db.query(MailboxGroup).all()}
         lbl_by_name = {l.name: l for l in db.query(MailboxLabel).all()}
-        defaults_dirty = False
-        for dg in default_groups:
-            if dg["name"] not in grp_by_name:
-                grp = MailboxGroup(user_id=user.id, **dg)
-                db.add(grp)
-                grp_by_name[dg["name"]] = grp
-                defaults_dirty = True
-            if dg["name"] not in lbl_by_name:
-                lbl = MailboxLabel(user_id=user.id, **dg)
-                db.add(lbl)
-                lbl_by_name[dg["name"]] = lbl
-                defaults_dirty = True
-        if defaults_dirty:
-            db.commit()
 
         grp_core = grp_by_name.get("核心日常与管理")
         grp_alert = grp_by_name.get("监控与运维告警")
@@ -1141,20 +1142,16 @@ def sync_maildir_to_db(
                     db.add(mb)
                     db.commit()
                     db.refresh(mb)
-                else:
-                    if mb.group_id is None and target_group:
-                        mb.group_id = target_group.id
-                        mb.role = role
-                        if role == "admin":
-                            mb.is_vip = True
-                        db.commit()
 
-                # Ensure label mapping
-                if len(mb.labels) == 0:
+                    # Assign initial label mapping only when discovering a brand-new mailbox,
+                    # so deleting a group or unassigning all groups from an existing mailbox sticks.
                     t_lbl = lbl_core
-                    if role == "billing": t_lbl = lbl_finance
-                    elif role == "alert": t_lbl = lbl_alert
-                    elif role == "bot": t_lbl = lbl_ai
+                    if role == "billing":
+                        t_lbl = lbl_finance
+                    elif role == "alert":
+                        t_lbl = lbl_alert
+                    elif role == "bot":
+                        t_lbl = lbl_ai
                     if t_lbl:
                         db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=t_lbl.id))
                         db.commit()
@@ -2490,7 +2487,9 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         if payload.is_vip is not None:
             mb.is_vip = payload.is_vip
         db.commit()
+        is_new_ext_mb = False
     else:
+        is_new_ext_mb = True
         grp_core = db.query(MailboxGroup).filter(MailboxGroup.name == "核心日常与管理").first()
         mb = Mailbox(
             domain_id=domain.id,
@@ -2515,13 +2514,13 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         db.refresh(mb)
 
     # Set business labels
-    if payload.label_ids is not None and len(payload.label_ids) > 0:
+    if payload.label_ids is not None:
         db.query(MailboxLabelMapping).filter(MailboxLabelMapping.mailbox_id == mb.id).delete()
         for lid in payload.label_ids:
             if db.query(MailboxLabel).filter(MailboxLabel.id == lid).first():
                 db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lid))
         db.commit()
-    elif len(mb.labels) == 0:
+    elif is_new_ext_mb and len(mb.labels) == 0:
         lbl_core = db.query(MailboxLabel).filter(MailboxLabel.name == "核心日常与管理").first()
         if lbl_core:
             db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lbl_core.id))
@@ -2688,10 +2687,16 @@ def delete_mailbox_label(label_id: int, db: Session = Depends(get_db)):
     l = db.query(MailboxLabel).filter(MailboxLabel.id == label_id).first()
     if not l:
         raise HTTPException(status_code=404, detail="Label not found")
+    user = db.query(User).first()
+    if user:
+        u_settings = dict(user.settings or {})
+        if not u_settings.get("default_labels_initialized"):
+            u_settings["default_labels_initialized"] = True
+            user.settings = u_settings
     db.query(MailboxLabelMapping).filter(MailboxLabelMapping.label_id == label_id).delete()
     db.delete(l)
     db.commit()
-    return {"status": "deleted"}
+    return {"status": "deleted", "id": label_id}
 
 @app.get("/api/groups")
 def list_groups(db: Session = Depends(get_db)):
@@ -2756,11 +2761,17 @@ def delete_group(group_id: int, db: Session = Depends(get_db)):
     g = db.query(MailboxGroup).filter(MailboxGroup.id == group_id).first()
     if not g:
         raise HTTPException(status_code=404, detail="Group not found")
+    user = db.query(User).first()
+    if user:
+        u_settings = dict(user.settings or {})
+        if not u_settings.get("default_labels_initialized"):
+            u_settings["default_labels_initialized"] = True
+            user.settings = u_settings
     for mb in g.mailboxes:
         mb.group_id = None
     db.delete(g)
     db.commit()
-    return {"status": "deleted"}
+    return {"status": "deleted", "id": group_id}
 
 @app.patch("/api/mailboxes/{mailbox_id}/metadata")
 def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db: Session = Depends(get_db)):
