@@ -59,8 +59,8 @@ except Exception:
 init_db()
 
 app = FastAPI(
-    title="PrismMail - Multi-Domain Personal Mail Workstation & Agent Harness API",
-    description="棱镜全域通讯中枢 · 支持多域名邮箱矩阵管理与外部 AI Agent (Hermes 等) 原生 API 接入",
+    title="PrismMail",
+    description="Multi-domain self-hosted mail workstation, external IMAP/SMTP bridge, and Agent REST API",
     version="3.1.0"
 )
 
@@ -2057,8 +2057,8 @@ def get_edition():
 def get_branding():
     return {
         "name": "PrismMail",
-        "title": "棱镜全域通讯中枢",
-        "tagline": "全域邮箱矩阵管理 · Agent Harness 原生接口",
+        "title": "PrismMail",
+        "tagline": "Multi-Domain Mail Workstation & Agent API",
         "logo": "/favicon.svg",
         "favicon": "/favicon.svg"
     }

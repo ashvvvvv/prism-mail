@@ -2,7 +2,7 @@
 
 <img src="./frontend-editorial/public/favicon.svg" width="64" height="64" alt="PrismMail" />
 
-# PrismMail · 棱镜邮局
+# PrismMail
 
 自建多域名虚拟邮局工作台、第三方 IMAP/SMTP 聚合客户端与自动化 REST 接口服务。
 
@@ -32,11 +32,11 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 
 系统内置三套独立前端与对应登录页，均支持浅色、深色与跟随系统模式，并针对桌面端可调节三栏与移动端单栏抽屉布局做了适配。可在设置面板或 `/ui` 路由下切换。
 
-**Editorial · 纸墨**（`/editorial/`，默认纸张浅色 / 咖啡深色，衬线排版）
+**Editorial**（`/editorial/`，纸张浅色 / 深咖暗色，衬线排版）
 
 ![PrismMail Editorial Theme](./docs/images/theme-editorial.png)
 
-| Cupertino · 清透（`/apple/`） | Obsidian · 曜石（`/v2/`） |
+| Cupertino（`/apple/`） | Obsidian（`/v2/`） |
 | :---: | :---: |
 | ![Cupertino Theme](./docs/images/theme-cupertino.png) | ![Obsidian Theme](./docs/images/theme-obsidian.png) |
 
