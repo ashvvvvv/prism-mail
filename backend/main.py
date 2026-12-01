@@ -2,7 +2,7 @@ import base64
 import email
 from email import policy
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime, parseaddr, getaddresses
+from email.utils import parsedate_to_datetime, parseaddr, getaddresses, formataddr, formatdate, make_msgid
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -3571,7 +3571,31 @@ class MailSend(BaseModel):
     subject: str
     body_html: Optional[str] = ""
     body_text: Optional[str] = ""
+    sender_name: Optional[str] = None
     attachments: Optional[List[OutboundAttachmentInput]] = None
+
+
+def _format_outbound_from_header(mailbox: Mailbox, sender_name: Optional[str] = None) -> str:
+    custom_name = (sender_name or "").strip()
+    if any(ch in custom_name for ch in ("\r", "\n", "\x00")):
+        raise HTTPException(status_code=400, detail="发件人名称不能包含换行符或控制字符")
+    if custom_name:
+        display_name = custom_name
+    else:
+        mb_name = re.sub(r"[\r\n\x00]+", " ", (mailbox.name or "").strip())
+        if (
+            mb_name
+            and "@" not in mb_name
+            and not mb_name.isdigit()
+            and mb_name not in ("主邮箱", "默认邮箱")
+        ):
+            if mb_name == mailbox.prefix and mb_name.isascii() and mb_name[0].isalpha():
+                display_name = mb_name.capitalize()
+            else:
+                display_name = mb_name
+        else:
+            display_name = ""
+    return formataddr((display_name, mailbox.address)) if display_name else mailbox.address
 
 
 def deliver_and_record_outbound_mail(
@@ -3582,6 +3606,7 @@ def deliver_and_record_outbound_mail(
     body_text: str,
     body_html: str,
     attachments: Optional[List[OutboundAttachmentInput]] = None,
+    sender_name: Optional[str] = None,
 ) -> Mail:
     sender_addr = mailbox.address
     recipient_addr = (recipient_addr or "").strip()
@@ -3597,17 +3622,21 @@ def deliver_and_record_outbound_mail(
     ):
         raise HTTPException(status_code=400, detail="请输入有效的收件人邮箱地址")
 
+    rcpt_display, rcpt_email = parsed_rcpts[0]
     att_list = attachments or []
     if len(att_list) > MAX_ATTACHMENT_COUNT:
         raise HTTPException(status_code=400, detail=f"单封邮件最多允许携带 {MAX_ATTACHMENT_COUNT} 个附件")
 
     plain_content = body_text or html_to_plain_text(body_html) or clean_subject
-    html_content = body_html or f"<div>{html.escape(plain_content).replace(chr(10), '<br/>')}</div>"
+    html_content = body_html or f'<div dir="ltr">{html.escape(plain_content).replace(chr(10), "<br/>")}</div>'
+    sender_domain = sender_addr.rsplit("@", 1)[1].strip() if "@" in sender_addr else "localhost"
 
     msg = EmailMessage()
     msg["Subject"] = clean_subject
-    msg["From"] = sender_addr
-    msg["To"] = recipient_addr
+    msg["From"] = _format_outbound_from_header(mailbox, sender_name=sender_name)
+    msg["To"] = formataddr((rcpt_display, rcpt_email)) if rcpt_display else rcpt_email
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain=sender_domain)
     msg.set_content(plain_content)
     if html_content:
         msg.add_alternative(html_content, subtype="html")
@@ -3657,14 +3686,14 @@ def deliver_and_record_outbound_mail(
             if smtp_port == 465:
                 with SafeSMTP_SSL(mailbox.smtp_host, smtp_port, smtp_ip, ssl_ctx, timeout=20) as s:
                     s.login(sender_addr, ext_pwd)
-                    s.send_message(msg)
+                    s.send_message(msg, from_addr=sender_addr, to_addrs=[rcpt_email])
             else:
                 with SafeSMTP(mailbox.smtp_host, smtp_port, smtp_ip, timeout=20) as s:
                     s.ehlo()
                     s.starttls(context=ssl_ctx)
                     s.ehlo()
                     s.login(sender_addr, ext_pwd)
-                    s.send_message(msg)
+                    s.send_message(msg, from_addr=sender_addr, to_addrs=[rcpt_email])
         except HTTPException:
             raise
         except Exception as e:
@@ -3675,7 +3704,7 @@ def deliver_and_record_outbound_mail(
     else:
         try:
             with smtplib.SMTP("127.0.0.1", 25, timeout=15) as s:
-                s.send_message(msg)
+                s.send_message(msg, from_addr=sender_addr, to_addrs=[rcpt_email])
         except Exception as e:
             if os.environ.get("PRISM_DEV_ALLOW_LOCAL_SAVE", "").strip() != "1":
                 raise HTTPException(status_code=502, detail=f"本地 Postfix 投递失败: {e}")
@@ -3725,6 +3754,7 @@ def send_mail(payload: MailSend, db: Session = Depends(get_db)):
         body_text=payload.body_text or "",
         body_html=payload.body_html or "",
         attachments=payload.attachments,
+        sender_name=payload.sender_name,
     )
     return {"status": "success", "id": new_mail.id, "message": "邮件已投递至 Postfix"}
 
@@ -4220,6 +4250,7 @@ def agent_summarize_endpoint(payload: AgentMailSummaryPayload, request: Request,
 class AgentSendMailPayload(BaseModel):
     from_address: Optional[str] = Field(None, description="发件邮箱地址，如 admin@example.com")
     mailbox_id: Optional[int] = Field(None, description="或者直接指定发件 mailbox_id")
+    sender_name: Optional[str] = Field(None, description="可选发件人显示名称")
     to: str = Field(..., description="收件人邮箱地址")
     subject: str = Field(..., description="邮件主题")
     text: Optional[str] = Field("", description="纯文本正文")
@@ -4286,6 +4317,7 @@ def agent_send_mail(payload: AgentSendMailPayload, request: Request, db: Session
         body_text=payload.text or "",
         body_html=payload.html or "",
         attachments=payload.attachments,
+        sender_name=payload.sender_name,
     )
     return {
         "status": "success",

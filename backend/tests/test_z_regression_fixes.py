@@ -1192,3 +1192,60 @@ def test_deleting_default_and_custom_mailbox_labels_never_resurrects_or_retags()
                     if mid not in existing_mbs and db.get(database.Mailbox, mid):
                         db.add(database.MailboxLabelMapping(mailbox_id=mid, label_id=lbl.id))
             db.commit()
+
+
+def test_outbound_mail_includes_rfc5322_date_msgid_and_display_name():
+    client = _admin_client()
+    captured = {}
+
+    class DummySMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def send_message(self, msg, from_addr=None, to_addrs=None):
+            captured["msg"] = msg
+            captured["from_addr"] = from_addr
+            captured["to_addrs"] = to_addrs
+
+    with database.SessionLocal() as db:
+        dom = db.query(database.Domain).filter_by(name="policytest.org").first()
+        mb = db.query(database.Mailbox).filter_by(address="alex@policytest.org").first()
+        if not mb:
+            mb = database.Mailbox(
+                domain_id=dom.id,
+                prefix="alex",
+                address="alex@policytest.org",
+                name="alex",
+            )
+            db.add(mb)
+            db.commit()
+            db.refresh(mb)
+        mb_id = mb.id
+
+    with patch.object(main.smtplib, "SMTP", DummySMTP):
+        res = client.post(
+            "/api/mails",
+            headers=fixtures.CSRF_HEADERS,
+            json={
+                "mailbox_id": mb_id,
+                "recipient": "Recipient <recipient@example.net>",
+                "subject": "Quarterly sync notes",
+                "body_text": "Hi, sharing the notes from today's meeting.",
+            },
+        )
+        assert res.status_code == 200, res.text
+
+    sent_msg = captured["msg"]
+    assert captured["from_addr"] == "alex@policytest.org"
+    assert captured["to_addrs"] == ["recipient@example.net"]
+    assert sent_msg["From"] == "Alex <alex@policytest.org>"
+    assert sent_msg["To"] == "Recipient <recipient@example.net>"
+    assert sent_msg["Date"] is not None and len(sent_msg["Date"]) > 10
+    assert sent_msg["Message-ID"].endswith("@policytest.org>")
+
