@@ -2,7 +2,7 @@ import base64
 import email
 from email import policy
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime, parseaddr, getaddresses, formataddr, formatdate, make_msgid
+from email.utils import parsedate_to_datetime, parseaddr, getaddresses, formataddr, format_datetime, make_msgid
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -3635,11 +3635,11 @@ def deliver_and_record_outbound_mail(
     msg["Subject"] = clean_subject
     msg["From"] = _format_outbound_from_header(mailbox, sender_name=sender_name)
     msg["To"] = formataddr((rcpt_display, rcpt_email)) if rcpt_display else rcpt_email
-    msg["Date"] = formatdate(localtime=False)
+    msg["Date"] = format_datetime(datetime.now(timezone.utc))
     msg["Message-ID"] = make_msgid(domain=sender_domain)
-    msg.set_content(plain_content)
+    msg.set_content(plain_content, cte="quoted-printable")
     if html_content:
-        msg.add_alternative(html_content, subtype="html")
+        msg.add_alternative(html_content, subtype="html", cte="quoted-printable")
 
     recorded_atts: List[Dict[str, Any]] = []
     total_att_bytes = 0
@@ -3703,7 +3703,7 @@ def deliver_and_record_outbound_mail(
             )
     else:
         try:
-            with smtplib.SMTP("127.0.0.1", 25, timeout=15) as s:
+            with smtplib.SMTP("127.0.0.1", 25, local_hostname=sender_domain, timeout=15) as s:
                 s.send_message(msg, from_addr=sender_addr, to_addrs=[rcpt_email])
         except Exception as e:
             if os.environ.get("PRISM_DEV_ALLOW_LOCAL_SAVE", "").strip() != "1":

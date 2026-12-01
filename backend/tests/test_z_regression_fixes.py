@@ -1246,6 +1246,10 @@ def test_outbound_mail_includes_rfc5322_date_msgid_and_display_name():
     assert captured["to_addrs"] == ["recipient@example.net"]
     assert sent_msg["From"] == "Alex <alex@policytest.org>"
     assert sent_msg["To"] == "Recipient <recipient@example.net>"
-    assert sent_msg["Date"] is not None and len(sent_msg["Date"]) > 10
+    assert sent_msg["Date"].endswith("+0000")
     assert sent_msg["Message-ID"].endswith("@policytest.org>")
+    for part in sent_msg.walk():
+        if not part.is_multipart():
+            assert part["Content-Transfer-Encoding"] == "quoted-printable"
+
 
