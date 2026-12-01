@@ -422,10 +422,18 @@ def run_migrations_on_engine(target_engine) -> None:
                 conn.execute(text(idx_stmt))
             conn.commit()
 
-        # Data migration: If mailbox_labels is empty, migrate from mailbox_groups
+        # Data migration: If mailbox_labels is empty on a pre-labels DB, migrate once from mailbox_groups
         if {"mailbox_labels", "mailbox_groups", "mailboxes", "mailbox_label_mappings"} <= existing_tables:
+            already_init = False
+            if "users" in existing_tables:
+                urow = conn.execute(text("SELECT settings_json FROM users ORDER BY id ASC LIMIT 1")).fetchone()
+                if urow and urow[0]:
+                    try:
+                        already_init = bool(json.loads(urow[0]).get("default_labels_initialized"))
+                    except Exception:
+                        already_init = False
             res = conn.execute(text("SELECT count(*) FROM mailbox_labels")).fetchone()
-            if res and res[0] == 0:
+            if not already_init and res and res[0] == 0:
                 groups = conn.execute(text("SELECT id, user_id, name, description, icon, color, sort_order FROM mailbox_groups")).fetchall()
                 for g in groups:
                     conn.execute(text(
@@ -439,6 +447,38 @@ def run_migrations_on_engine(target_engine) -> None:
                         "INSERT INTO mailbox_label_mappings (mailbox_id, label_id, created_at) "
                         "VALUES (:mb_id, :lbl_id, datetime('now'))"
                     ), {"mb_id": mb_id, "lbl_id": grp_id})
+                conn.commit()
+
+        # Upgrade legacy verbose default group/label names in place without resurrecting deleted ones
+        legacy_group_renames = [
+            ("核心日常与管理", "常用邮箱"),
+            ("AI Agent 自动化", "自动化"),
+            ("监控与运维告警", "服务通知"),
+            ("账单与财务结算", "账单订阅"),
+        ]
+        for tbl in ("mailbox_labels", "mailbox_groups"):
+            if tbl in existing_tables:
+                renamed_any = False
+                for old_name, new_name in legacy_group_renames:
+                    has_new = conn.execute(
+                        text(f"SELECT 1 FROM {tbl} WHERE name = :new_name LIMIT 1"),
+                        {"new_name": new_name},
+                    ).fetchone()
+                    if not has_new:
+                        r = conn.execute(
+                            text(f"UPDATE {tbl} SET name = :new_name WHERE name = :old_name"),
+                            {"new_name": new_name, "old_name": old_name},
+                        )
+                        if r.rowcount:
+                            renamed_any = True
+                if renamed_any:
+                    conn.commit()
+
+        if "mailboxes" in existing_tables:
+            r_mb = conn.execute(
+                text("UPDATE mailboxes SET name = '主邮箱' WHERE prefix = 'admin' AND name = '默认主邮箱'")
+            )
+            if r_mb.rowcount:
                 conn.commit()
 
         # Encrypt legacy plaintext external mailbox passwords in place

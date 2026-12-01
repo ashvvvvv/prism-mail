@@ -179,7 +179,7 @@ watch(
         address.value = ''
         authPassword.value = ''
         remarkName.value = ''
-        const defaultLbl = availableLabels.value.find(l => l.name === '核心日常与管理') || availableLabels.value[0]
+        const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
         isVip.value = false
         showAdvanced.value = false

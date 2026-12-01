@@ -1108,11 +1108,13 @@ def test_deleting_default_and_custom_mailbox_labels_never_resurrects_or_retags()
 
     try:
         labels_now = client.get("/api/mailbox-labels").json()
-        core_lbl = next((l for l in labels_now if l["name"] == "核心日常与管理"), None)
-        alert_lbl = next((l for l in labels_now if l["name"] == "监控与运维告警"), None)
+        core_lbl = next((l for l in labels_now if l["name"] in ("常用邮箱", "核心日常与管理")), None)
+        alert_lbl = next((l for l in labels_now if l["name"] in ("服务通知", "监控与运维告警")), None)
         assert core_lbl is not None and alert_lbl is not None
+        core_name = core_lbl["name"]
+        alert_name = alert_lbl["name"]
 
-        # Ensure a local mailbox in Maildir belongs ONLY to 核心日常与管理 before deleting that group.
+        # Ensure a local mailbox in Maildir belongs ONLY to default core label before deleting that group.
         local_dir = os.path.join(fixtures._VMAIL_DIR, "policytest.org", "grpdelcheck", "Maildir", "new")
         os.makedirs(local_dir, exist_ok=True)
         with database.SessionLocal() as db:
@@ -1131,21 +1133,22 @@ def test_deleting_default_and_custom_mailbox_labels_never_resurrects_or_retags()
         main._last_sync_ts = 0.0
         labels_after = client.get("/api/mailbox-labels").json()
         after_names = {l["name"] for l in labels_after}
-        assert "核心日常与管理" not in after_names
-        assert "监控与运维告警" not in after_names
+        assert core_name not in after_names
+        assert alert_name not in after_names
 
         main._last_sync_ts = 0.0
         grouped = client.get("/api/mailboxes/grouped?mode=tags").json()
         group_names = [g["name"] for g in grouped["groups"]]
-        assert "核心日常与管理" not in group_names
-        assert "监控与运维告警" not in group_names
+        assert core_name not in group_names
+        assert alert_name not in group_names
 
         unassigned_grp = next((g for g in grouped["groups"] if g["label_id"] == 0), None)
         assert unassigned_grp is not None
+        assert unassigned_grp["name"] == "未分组"
         assert any(m["id"] == local_mb_id for m in unassigned_grp["mailboxes"])
 
         # 3. Explicitly unassigning all groups from an existing local mailbox also sticks across syncs.
-        ai_lbl = next((l for l in labels_after if l["name"] == "AI Agent 自动化"), None)
+        ai_lbl = next((l for l in labels_after if l["name"] in ("自动化", "AI Agent 自动化")), None)
         if ai_lbl:
             assert client.patch(
                 f"/api/mailboxes/{local_mb_id}/metadata",

@@ -135,7 +135,7 @@ export const useMailStore = defineStore('mail', {
       if (state.selectedSmartFilter === 'unread') return '未读筛选'
       if (state.selectedSmartFilter === 'vip') return 'VIP'
       if (state.selectedLabelId !== null && state.selectedLabelId !== undefined) {
-        if (state.selectedLabelId === 0) return '未归组'
+        if (state.selectedLabelId === 0) return '未分组'
         const g = state.groupedData?.groups?.find(
           item => item.label_id === state.selectedLabelId || item.group_id === state.selectedLabelId
         )

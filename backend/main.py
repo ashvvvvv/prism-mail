@@ -1014,10 +1014,10 @@ def sync_maildir_to_db(
         # Seed default business groups and labels ONLY ONCE on initial bootstrap,
         # so user-deleted default groups never silently resurrect on subsequent syncs.
         default_groups = [
-            {"name": "核心日常与管理", "icon": "Shield", "color": "#6366f1", "sort_order": 1},
-            {"name": "监控与运维告警", "icon": "Activity", "color": "#f59e0b", "sort_order": 2},
-            {"name": "AI Agent 自动化", "icon": "Bot", "color": "#a855f7", "sort_order": 3},
-            {"name": "账单与财务结算", "icon": "CreditCard", "color": "#10b981", "sort_order": 4},
+            {"name": "常用邮箱", "icon": "Inbox", "color": "#6366f1", "sort_order": 1},
+            {"name": "自动化", "icon": "Bot", "color": "#a855f7", "sort_order": 2},
+            {"name": "服务通知", "icon": "Bell", "color": "#f59e0b", "sort_order": 3},
+            {"name": "账单订阅", "icon": "CreditCard", "color": "#10b981", "sort_order": 4},
         ]
         u_settings = dict(user.settings or {})
         if not u_settings.get("default_labels_initialized"):
@@ -1036,15 +1036,15 @@ def sync_maildir_to_db(
         grp_by_name = {g.name: g for g in db.query(MailboxGroup).all()}
         lbl_by_name = {l.name: l for l in db.query(MailboxLabel).all()}
 
-        grp_core = grp_by_name.get("核心日常与管理")
-        grp_alert = grp_by_name.get("监控与运维告警")
-        grp_ai = grp_by_name.get("AI Agent 自动化")
-        grp_finance = grp_by_name.get("账单与财务结算")
+        grp_core = grp_by_name.get("常用邮箱") or grp_by_name.get("核心日常与管理")
+        grp_alert = grp_by_name.get("服务通知") or grp_by_name.get("监控与运维告警")
+        grp_ai = grp_by_name.get("自动化") or grp_by_name.get("AI Agent 自动化")
+        grp_finance = grp_by_name.get("账单订阅") or grp_by_name.get("账单与财务结算")
 
-        lbl_core = lbl_by_name.get("核心日常与管理")
-        lbl_alert = lbl_by_name.get("监控与运维告警")
-        lbl_ai = lbl_by_name.get("AI Agent 自动化")
-        lbl_finance = lbl_by_name.get("账单与财务结算")
+        lbl_core = lbl_by_name.get("常用邮箱") or lbl_by_name.get("核心日常与管理")
+        lbl_alert = lbl_by_name.get("服务通知") or lbl_by_name.get("监控与运维告警")
+        lbl_ai = lbl_by_name.get("自动化") or lbl_by_name.get("AI Agent 自动化")
+        lbl_finance = lbl_by_name.get("账单订阅") or lbl_by_name.get("账单与财务结算")
 
         if not os.path.exists(VMAIL_DIR):
             return
@@ -1135,7 +1135,7 @@ def sync_maildir_to_db(
                         role=role,
                         prefix=prefix,
                         address=full_address,
-                        name="默认主邮箱" if prefix == "admin" else prefix,
+                        name="主邮箱" if prefix == "admin" else prefix,
                         is_default=(prefix == "admin"),
                         is_vip=(role == "admin")
                     )
@@ -2304,7 +2304,12 @@ def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, db: Sess
     db.flush()
 
     # Ensure default label mapping if none
-    lbl_core = db.query(MailboxLabel).filter(MailboxLabel.name == "核心日常与管理").first()
+    lbl_core = (
+        db.query(MailboxLabel)
+        .filter(MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
+        .order_by(MailboxLabel.id.asc())
+        .first()
+    )
     if lbl_core:
         db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lbl_core.id))
         db.flush()
@@ -2490,7 +2495,12 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         is_new_ext_mb = False
     else:
         is_new_ext_mb = True
-        grp_core = db.query(MailboxGroup).filter(MailboxGroup.name == "核心日常与管理").first()
+        grp_core = (
+            db.query(MailboxGroup)
+            .filter(MailboxGroup.name.in_(["常用邮箱", "核心日常与管理"]))
+            .order_by(MailboxGroup.id.asc())
+            .first()
+        )
         mb = Mailbox(
             domain_id=domain.id,
             group_id=grp_core.id if grp_core else None,
@@ -2521,7 +2531,12 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
                 db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lid))
         db.commit()
     elif is_new_ext_mb and len(mb.labels) == 0:
-        lbl_core = db.query(MailboxLabel).filter(MailboxLabel.name == "核心日常与管理").first()
+        lbl_core = (
+            db.query(MailboxLabel)
+            .filter(MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
+            .order_by(MailboxLabel.id.asc())
+            .first()
+        )
         if lbl_core:
             db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lbl_core.id))
             db.commit()
@@ -2825,13 +2840,13 @@ def update_user_settings(payload: UserSettingsUpdate, db: Session = Depends(get_
 
 # ----------------- MULTI-STRATEGY GROUPING PROJECTION -----------------
 ROLE_CONFIG = {
-    "admin": {"name": "👑 主控管理", "color": "#6366f1", "icon": "Shield"},
-    "billing": {"name": "💳 财务账单", "color": "#10b981", "icon": "CreditCard"},
-    "alert": {"name": "🚨 监控告警", "color": "#f59e0b", "icon": "Activity"},
-    "bot": {"name": "🤖 AI 与机器人", "color": "#a855f7", "icon": "Bot"},
-    "support": {"name": "💬 客服支持", "color": "#38bdf8", "icon": "LifeBuoy"},
-    "personal": {"name": "👤 日常个人", "color": "#94a3b8", "icon": "User"},
-    "disposable": {"name": "📦 临时别名", "color": "#64748b", "icon": "Archive"}
+    "admin": {"name": "管理", "color": "#6366f1", "icon": "Shield"},
+    "billing": {"name": "账单", "color": "#10b981", "icon": "CreditCard"},
+    "alert": {"name": "通知", "color": "#f59e0b", "icon": "Activity"},
+    "bot": {"name": "自动化", "color": "#a855f7", "icon": "Bot"},
+    "support": {"name": "客服", "color": "#38bdf8", "icon": "LifeBuoy"},
+    "personal": {"name": "日常", "color": "#94a3b8", "icon": "User"},
+    "disposable": {"name": "临时别名", "color": "#64748b", "icon": "Archive"}
 }
 
 @app.get("/api/mailboxes/grouped")
@@ -2890,7 +2905,7 @@ def get_grouped_mailboxes(
         smart_filters = [
             {
                 "key": "unread",
-                "name": "🔴 有新未读信件",
+                "name": "未读邮箱",
                 "color": "#ef4444",
                 "icon": "BellRing",
                 "total_mailboxes": len(unread_mbs),
@@ -2899,7 +2914,7 @@ def get_grouped_mailboxes(
             },
             {
                 "key": "vip",
-                "name": "⭐ 重点关注 / VIP",
+                "name": "重点邮箱",
                 "color": "#f59e0b",
                 "icon": "Star",
                 "total_mailboxes": len(vip_mbs),
@@ -2934,8 +2949,8 @@ def get_grouped_mailboxes(
             result_groups.append({
                 "group_id": 0,
                 "label_id": 0,
-                "name": "📁 未打标邮箱",
-                "description": "尚未分配业务标签的邮箱",
+                "name": "未分组",
+                "description": "尚未分配分组的邮箱",
                 "group_type": "label",
                 "color": "#64748b",
                 "icon": "Inbox",
@@ -3033,7 +3048,7 @@ def get_grouped_mailboxes(
         status_buckets = {
             "error": {
                 "group_id": "status_error",
-                "name": "⚠️ 同步异常",
+                "name": "同步异常",
                 "description": "外部连接或同步状态异常的邮箱",
                 "group_type": "status",
                 "color": "#ef4444",
@@ -3042,7 +3057,7 @@ def get_grouped_mailboxes(
             },
             "unread": {
                 "group_id": "status_unread",
-                "name": "🔴 有新未读信件",
+                "name": "有新未读",
                 "description": "当前存在未读收件的活跃邮箱",
                 "group_type": "status",
                 "color": "#f59e0b",
@@ -3051,7 +3066,7 @@ def get_grouped_mailboxes(
             },
             "normal": {
                 "group_id": "status_normal",
-                "name": "🟢 运行正常",
+                "name": "运行正常",
                 "description": "已同步且收件箱无未读积压的邮箱",
                 "group_type": "status",
                 "color": "#10b981",
@@ -4423,7 +4438,12 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
     db.add(mb)
     db.flush()
 
-    lbl_ai = db.query(MailboxLabel).filter(MailboxLabel.name == "AI Agent 自动化").first()
+    lbl_ai = (
+        db.query(MailboxLabel)
+        .filter(MailboxLabel.name.in_(["自动化", "AI Agent 自动化"]))
+        .order_by(MailboxLabel.id.asc())
+        .first()
+    )
     if lbl_ai:
         db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lbl_ai.id))
         db.flush()
