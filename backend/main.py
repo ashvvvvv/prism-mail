@@ -1081,7 +1081,7 @@ def sync_maildir_to_db(
                     description=f"主站域名 @{domain_name}",
                     is_verified=True,
                     mx_record=f"mail.{domain_name}",
-                    spf_record=f"v=spf1 include:_spf.{domain_name} ~all"
+                    spf_record="v=spf1 mx ~all"
                 )
                 db.add(domain)
                 db.commit()
@@ -2204,7 +2204,7 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
         description=payload.description or "自定个人域名",
         is_verified=True,
         mx_record=f"mail.{name}",
-        spf_record=f"v=spf1 include:_spf.{name} ~all"
+        spf_record="v=spf1 mx ~all"
     )
     db.add(domain)
     db.flush()
@@ -2214,7 +2214,7 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
         domain_id=domain.id,
         prefix="admin",
         address=f"admin@{name}",
-        name="默认管理员邮箱",
+        name="主邮箱",
         role="admin",
         is_default=True,
         is_vip=True
@@ -3587,7 +3587,7 @@ def _format_outbound_from_header(mailbox: Mailbox, sender_name: Optional[str] = 
             mb_name
             and "@" not in mb_name
             and not mb_name.isdigit()
-            and mb_name not in ("主邮箱", "默认邮箱")
+            and mb_name not in ("主邮箱", "默认邮箱", "默认管理员邮箱")
         ):
             if mb_name == mailbox.prefix and mb_name.isascii() and mb_name[0].isalpha():
                 display_name = mb_name.capitalize()

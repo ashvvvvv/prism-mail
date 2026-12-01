@@ -144,6 +144,14 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 2. 参考根目录 [.env.example](./.env.example) 配置环境变量，确保运行用户对 `/var/vmail`、`/etc/postfix/vmailbox` 与 `/etc/dovecot/users` 具备读写权限。
 3. 配置 `systemd` 服务单元管理 `uvicorn main:app --host 127.0.0.1 --port 8000`。
 4. 使用 Caddy 或 Nginx 配置 HTTPS 反向代理至 `127.0.0.1:8000`，并在 `PRISM_TRUSTED_PROXIES` 中填入反代地址。
+5. **出站送达率建议（Postfix + Rspamd）**：配置公网 IP 反向解析（PTR/rDNS）与 `myhostname` 一致，启用 Rspamd DKIM 签名（`sign_local = true`），并在 Postfix 中开启出站证书校验与本机环回 `Received` 头清理：
+   ```bash
+   postconf -e "smtp_tls_security_level = may"
+   postconf -e "smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt"
+   echo '/^Received:\s+from\s+.*\(localhost\s+\[127\.0\.0\.1\]\)/ IGNORE' > /etc/postfix/smtp_header_checks
+   postconf -e "smtp_header_checks = regexp:/etc/postfix/smtp_header_checks"
+   postfix reload
+   ```
 
 ## 配置说明
 
