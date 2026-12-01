@@ -230,6 +230,28 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.pb-safe-compact {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pb-safe-footer {
+  padding-bottom: calc(0.875rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pb-safe-card {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pb-safe-reader {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  .pb-safe-reader {
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 .drawer-slide-enter-active,
 .drawer-slide-leave-active {
   transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);

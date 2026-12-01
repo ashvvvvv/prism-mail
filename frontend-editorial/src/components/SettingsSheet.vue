@@ -262,7 +262,7 @@ const close = () => {
             <!-- 3-Segment Appearance Mode: Light | Dark | System -->
             <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-[2px] bg-[var(--bg-linen)] border border-[var(--rule-faint)]">
               <span class="text-[12px] font-medium text-[var(--ink-primary)]">外观模式</span>
-              <div class="inline-flex items-center border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-[1px]">
+              <div class="inline-flex items-center border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-[3px] gap-0.5">
                 <button
                   v-for="opt in modeOptions"
                   :key="opt.id"
@@ -419,7 +419,7 @@ const close = () => {
         </div>
 
         <!-- Footer -->
-        <div class="px-4 sm:px-5 py-3 pb-safe border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 sm:px-5 pt-3.5 pb-safe-footer border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
           <button
             type="button"
             @click="logout"

@@ -175,7 +175,7 @@ const shouldHideBottomDivider = (idx) => {
     </div>
 
     <!-- Scrollable Apple Mail List -->
-    <div class="flex-1 overflow-y-auto py-1.5 pb-safe">
+    <div class="flex-1 overflow-y-auto pt-1.5 pb-safe-compact">
       <!-- Skeleton Loading -->
       <div v-if="store.isLoadingMails && store.mails.length === 0" class="px-3 py-2 space-y-3">
         <div

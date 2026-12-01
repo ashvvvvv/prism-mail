@@ -190,7 +190,7 @@ defineExpose({
       </header>
 
       <!-- Scrollable Editorial Canvas -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-10 py-5 md:py-7 pb-safe">
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-10 pt-5 md:pt-7 pb-safe-reader">
         <div class="max-w-3xl mx-auto space-y-6">
           <!-- Subject & Sender Editorial Header -->
           <div class="space-y-4 pb-5 border-b border-[var(--border-hairline)]">

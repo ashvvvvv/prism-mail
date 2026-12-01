@@ -500,7 +500,7 @@ const saveMailboxSettings = async () => {
           </div>
 
           <!-- Architectural Segmented Mode Switch -->
-          <div class="grid grid-cols-2 border border-[var(--rule-medium)] rounded-[2px] p-[1px] bg-[var(--bg-subtle)] text-[11px]">
+          <div class="grid grid-cols-2 border border-[var(--rule-medium)] rounded-[2px] p-[3px] gap-0.5 bg-[var(--bg-subtle)] text-[11px]">
             <button
               @click="store.switchGroupingMode('tags')"
               :class="[
@@ -735,7 +735,7 @@ const saveMailboxSettings = async () => {
     </div>
 
     <!-- Bottom Colophon Strip -->
-    <div class="min-h-[32px] py-1.5 px-3.5 pb-safe border-t border-[var(--rule-faint)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+    <div class="min-h-[34px] pt-2 pb-safe-compact px-3.5 border-t border-[var(--rule-faint)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
       <PrismWordmark class="h-[11.5px] w-auto text-[var(--ink-muted)] opacity-70" />
       <button
         type="button"

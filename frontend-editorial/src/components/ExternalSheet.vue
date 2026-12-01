@@ -256,14 +256,14 @@ const handleSaveAndSync = async () => {
           <h3 class="font-serif text-[17px] font-medium text-[var(--ink-primary)]">
             {{ store.editingExternalMailbox ? '更新外部邮箱凭据' : '添加外部邮箱' }}
           </h3>
-          <button @click="closeModal" class="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">
+          <button @click="closeModal" class="p-1 -mr-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition">
             <X class="w-4 h-4" />
           </button>
         </div>
 
         <div class="p-4 sm:p-5 space-y-4 overflow-y-auto">
           <!-- Provider Segmented Matrix -->
-          <div class="grid grid-cols-3 sm:grid-cols-6 border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-[1px] gap-[1px]">
+          <div class="grid grid-cols-3 sm:grid-cols-6 border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-1 gap-1">
             <button
               v-for="p in PROVIDERS"
               :key="p.id"
@@ -389,7 +389,7 @@ const handleSaveAndSync = async () => {
         </div>
 
         <!-- Footer -->
-        <div class="px-4 sm:px-5 py-3 pb-safe border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 sm:px-5 pt-3.5 pb-safe-footer border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
           <button
             type="button"
             @click="handleTestConnection"

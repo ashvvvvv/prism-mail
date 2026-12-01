@@ -151,7 +151,7 @@ const handleSend = async () => {
         />
 
         <!-- Footer -->
-        <div class="min-h-[48px] py-2 px-4 pb-safe border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 pt-3 pb-safe-footer border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between flex-shrink-0">
           <span class="hidden sm:flex text-[11px] text-[var(--text-muted)] items-center gap-1.5">
             <kbd class="pm-kbd">⌘</kbd>
             <kbd class="pm-kbd">↵</kbd>

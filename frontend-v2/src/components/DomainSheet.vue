@@ -73,7 +73,7 @@ const handleDeleteDomain = async (domain) => {
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeAdd"
     >
-      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-sm p-5 pb-safe space-y-4">
+      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-sm p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between">
           <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">绑定自定义域名</h3>
           <button @click="closeAdd" class="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
@@ -125,7 +125,7 @@ const handleDeleteDomain = async (domain) => {
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeDns"
     >
-      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[90dvh] flex flex-col p-4 sm:p-5 pb-safe space-y-4">
+      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[90dvh] flex flex-col p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--border-hairline)] flex-shrink-0">
           <span class="text-[13.5px] font-mono font-semibold text-[var(--text-primary)] truncate pr-2">
             DNS · @{{ store.activeDomainDns.name }}

@@ -171,7 +171,7 @@ const handleSend = async () => {
         />
 
         <!-- Subtle Status Bar -->
-        <div class="min-h-[38px] py-2 px-4 pb-safe mac-hairline-t bg-[var(--fill-quaternary)] flex items-center justify-between text-[11.5px] text-[var(--label-secondary)] flex-shrink-0">
+        <div class="min-h-[38px] pt-2.5 pb-safe-compact px-4 mac-hairline-t bg-[var(--fill-quaternary)] flex items-center justify-between text-[11.5px] text-[var(--label-secondary)] flex-shrink-0">
           <span class="hidden sm:flex items-center gap-1">
             <kbd class="mac-kbd">⌘</kbd>
             <kbd class="mac-kbd">↵</kbd>

@@ -138,7 +138,7 @@ defineExpose({
   <main class="flex-1 bg-[var(--bg-reader)] flex flex-col overflow-hidden relative select-text">
     <div v-if="store.selectedMailDetail" class="h-full flex flex-col">
       <!-- Scrollable Apple Mail Conversation Sheet -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-9 py-4 md:py-6 pb-safe">
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-9 pt-4 md:pt-6 pb-safe-reader">
         <div class="max-w-3xl mx-auto space-y-5">
           <!-- Apple Mail Conversation Header -->
           <div class="space-y-4 pb-4 mac-hairline-b select-none">

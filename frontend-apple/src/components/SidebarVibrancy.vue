@@ -838,7 +838,7 @@ const saveMailboxSettings = async () => {
     </div>
 
     <!-- Bottom Status & Quick Spotlight / Settings Bar -->
-    <div class="min-h-[36px] py-1.5 px-3 pb-safe mac-hairline-t flex items-center justify-between text-[11px] text-[var(--label-secondary)] flex-shrink-0">
+    <div class="min-h-[36px] pt-2 pb-safe-compact px-3 mac-hairline-t flex items-center justify-between text-[11px] text-[var(--label-secondary)] flex-shrink-0">
       <button
         type="button"
         @click="store.isCommandOpen = true; store.isMobileNavOpen = false"

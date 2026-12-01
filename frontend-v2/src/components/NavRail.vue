@@ -400,7 +400,7 @@ const saveMailboxSettings = async () => {
 </script>
 
 <template>
-  <aside class="flex-shrink-0 flex flex-col select-none pt-3.5 pb-3 pl-3.5 pr-2.5 pb-safe">
+  <aside class="flex-shrink-0 flex flex-col select-none pt-3.5 pb-safe-footer pl-3.5 pr-2.5">
     <!-- Brand & Quick Utility Icons -->
     <div class="flex items-center justify-between px-1.5 mb-3">
       <div class="flex items-center py-1">

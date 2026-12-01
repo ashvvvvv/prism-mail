@@ -258,7 +258,7 @@ defineExpose({
     <!-- Right: Grouped macOS Toolbar Buttons + Spotlight Search + Edition Switcher -->
     <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
       <!-- Compose Button Capsule -->
-      <div class="mac-toolbar-group flex items-center p-[1px]">
+      <div class="mac-toolbar-group flex items-center p-[2px]">
         <button
           type="button"
           @click="store.openCompose()"
@@ -271,7 +271,7 @@ defineExpose({
       </div>
 
       <!-- Mail Action Group (Reply | Star | Trash) -->
-      <div :class="['mac-toolbar-group items-center p-[1px] divide-x divide-[var(--separator-subtle)]', store.selectedMail ? 'flex' : 'hidden md:flex']">
+      <div :class="['mac-toolbar-group items-center p-[2px] divide-x divide-[var(--separator-subtle)]', store.selectedMail ? 'flex' : 'hidden md:flex']">
         <button
           type="button"
           @click="handleReplyClick"
@@ -305,7 +305,7 @@ defineExpose({
       </div>
 
       <!-- Integration & Appearance Group (External Mail | Domains | Light/Dark) -->
-      <div class="mac-toolbar-group hidden sm:flex items-center p-[1px] divide-x divide-[var(--separator-subtle)]">
+      <div class="mac-toolbar-group hidden sm:flex items-center p-[2px] divide-x divide-[var(--separator-subtle)]">
         <button
           type="button"
           @click="store.openExternalModal()"
@@ -365,7 +365,7 @@ defineExpose({
       </div>
 
       <!-- Compact Spotlight Search Button (Mobile / Tablet) -->
-      <div class="mac-toolbar-group flex lg:hidden items-center p-[1px] flex-shrink-0">
+      <div class="mac-toolbar-group flex lg:hidden items-center p-[2px] flex-shrink-0">
         <button
           type="button"
           @click="store.isCommandOpen = true"
@@ -377,7 +377,7 @@ defineExpose({
       </div>
 
       <!-- macOS System Settings Capsule -->
-      <div class="mac-toolbar-group flex items-center p-[1px] flex-shrink-0">
+      <div class="mac-toolbar-group flex items-center p-[2px] flex-shrink-0">
         <button
           type="button"
           @click="store.isSettingsOpen = true"

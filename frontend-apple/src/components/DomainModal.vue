@@ -98,7 +98,7 @@ const dnsRows = computed(() => {
       class="fixed inset-0 mac-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
       @click.self="closeAdd"
     >
-      <div class="mac-sheet rounded-t-[18px] sm:rounded-[16px] w-full max-w-[430px] max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe space-y-4">
+      <div class="mac-sheet rounded-t-[18px] sm:rounded-[16px] w-full max-w-[430px] max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2 mac-hairline-b">
           <div class="flex items-center gap-2">
             <Globe class="w-4 h-4 text-[var(--apple-blue)]" />
@@ -198,7 +198,7 @@ const dnsRows = computed(() => {
       class="fixed inset-0 mac-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
       @click.self="closeDns"
     >
-      <div class="mac-sheet rounded-t-[18px] sm:rounded-[16px] w-full max-w-[520px] max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe space-y-4">
+      <div class="mac-sheet rounded-t-[18px] sm:rounded-[16px] w-full max-w-[520px] max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2.5 mac-hairline-b">
           <div class="flex items-center gap-2">
             <ShieldCheck class="w-4 h-4 text-[var(--apple-green)]" />

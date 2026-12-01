@@ -160,7 +160,7 @@ const handleSend = async () => {
         />
 
         <!-- Colophon Footer -->
-        <div class="min-h-[48px] py-2 px-4 sm:px-5 pb-safe border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 sm:px-5 pt-3 pb-safe-footer border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
           <span class="hidden sm:flex text-[11px] font-mono text-[var(--ink-muted)] items-center gap-1.5">
             <kbd class="ed-kbd">⌘ / Ctrl</kbd>
             <span>+</span>

@@ -250,7 +250,7 @@ const handleSaveAndSync = async () => {
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeModal"
     >
-      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe space-y-4">
+      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--border-hairline)]">
           <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">接入外部邮箱</h3>
           <button @click="closeModal" class="text-[var(--text-muted)] hover:text-[var(--text-primary)]">

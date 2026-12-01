@@ -88,18 +88,18 @@ const handleDeleteDomain = async (domain) => {
       class="fixed inset-0 ed-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeRegistry"
     >
-      <div class="ed-folio-modal w-full max-w-md max-h-[90dvh] overflow-y-auto pb-safe">
+      <div class="ed-folio-modal w-full max-w-md max-h-[90dvh] overflow-y-auto">
         <!-- Header -->
         <div class="px-4 sm:px-5 py-3.5 border-b border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between">
           <h3 class="font-serif text-[17px] font-medium text-[var(--ink-primary)]">
             域名管理
           </h3>
-          <button @click="closeRegistry" class="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">
+          <button @click="closeRegistry" class="p-1 -mr-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition">
             <X class="w-4 h-4" />
           </button>
         </div>
 
-        <div class="p-4 sm:p-5 space-y-5">
+        <div class="p-4 sm:p-5 pb-safe-card space-y-5">
           <!-- Existing Domains Table -->
           <div v-if="customDomains.length > 0" class="space-y-2">
             <span class="ed-rubric block">已绑定域名 ({{ customDomains.length }})</span>
@@ -231,7 +231,7 @@ const handleDeleteDomain = async (domain) => {
           </div>
         </div>
 
-        <div class="px-4 sm:px-5 py-3 pb-safe border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 sm:px-5 pt-3.5 pb-safe-footer border-t border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
           <button
             @click="handleDeleteDomain(store.activeDomainDns)"
             class="text-[12px] text-[var(--accent-vermilion)] hover:underline transition"

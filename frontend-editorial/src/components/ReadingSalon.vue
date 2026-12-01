@@ -201,7 +201,7 @@ defineExpose({
       </header>
 
       <!-- Literary Reading Salon Canvas -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-12 xl:px-16 py-5 md:py-8 pb-safe">
+      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-12 xl:px-16 pt-5 md:pt-8 pb-safe-reader">
         <div class="max-w-[760px] mx-auto space-y-5 sm:space-y-6">
           <!-- Rubric & Editorial Serif Subject Headline -->
           <div class="space-y-2.5 sm:space-y-3">

@@ -426,7 +426,7 @@ const close = () => {
         </div>
 
         <!-- Footer -->
-        <div class="px-4 sm:px-5 py-3 pb-safe mac-hairline-t bg-[var(--fill-quaternary)] flex items-center justify-between flex-shrink-0">
+        <div class="px-4 sm:px-5 pt-3.5 pb-safe-footer mac-hairline-t bg-[var(--fill-quaternary)] flex items-center justify-between flex-shrink-0">
           <button
             type="button"
             @click="logout"

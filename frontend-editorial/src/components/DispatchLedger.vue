@@ -127,7 +127,7 @@ defineExpose({
         </div>
 
         <!-- All / Unread Tabs -->
-        <div class="inline-flex border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-[1px] text-[11px] flex-shrink-0">
+        <div class="inline-flex border border-[var(--rule-medium)] rounded-[2px] bg-[var(--bg-subtle)] p-[2.5px] gap-0.5 text-[11px] flex-shrink-0">
           <button
             @click="store.streamUnreadOnly = false"
             :class="[
