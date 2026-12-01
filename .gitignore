@@ -30,6 +30,7 @@ attachments_cache/
 # Secrets & environment files
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 .master_key
