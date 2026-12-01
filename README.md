@@ -30,15 +30,31 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 
 ## 界面预览
 
-系统内置三套独立前端与对应登录页，均支持浅色、深色与跟随系统模式，并针对桌面端可调节三栏与移动端单栏抽屉布局做了适配。可在设置面板或 `/ui` 路由下切换。
+系统内置三套独立前端与对应登录页，每套主题均支持浅色（日间）、深色（夜间）与跟随系统模式，桌面端支持三栏宽度自由拖拽调节，移动端自动切换为抽屉导航与单栏阅读视图。可在设置面板或 `/ui` 路由下实时切换。
 
-**Editorial**（`/editorial/`，纸张浅色 / 深咖暗色，衬线排版）
+### Editorial（`/editorial/`）
 
-![PrismMail Editorial Theme](./docs/images/theme-editorial.png)
-
-| Cupertino（`/apple/`） | Obsidian（`/v2/`） |
+| 日间模式（Paper） | 夜间模式（Espresso） |
 | :---: | :---: |
-| ![Cupertino Theme](./docs/images/theme-cupertino.png) | ![Obsidian Theme](./docs/images/theme-obsidian.png) |
+| ![Editorial Light](./docs/images/editorial-light.png) | ![Editorial Dark](./docs/images/editorial-dark.png) |
+
+### Cupertino（`/apple/`）
+
+| 日间模式（Light） | 夜间模式（Dark） |
+| :---: | :---: |
+| ![Cupertino Light](./docs/images/cupertino-light.png) | ![Cupertino Dark](./docs/images/cupertino-dark.png) |
+
+### Obsidian（`/v2/`）
+
+| 日间模式（Porcelain） | 夜间模式（Obsidian） |
+| :---: | :---: |
+| ![Obsidian Light](./docs/images/obsidian-light.png) | ![Obsidian Dark](./docs/images/obsidian-dark.png) |
+
+### 域名解析与外部邮箱接入
+
+| 自有域名 DNS 记录生成（MX / SPF / DKIM / DMARC） | 第三方 IMAP / SMTP 账户接入 |
+| :---: | :---: |
+| ![Domain DNS Records](./docs/images/feature-dns.png) | ![External Mailbox Bridge](./docs/images/feature-external.png) |
 
 ## 功能特性
 
