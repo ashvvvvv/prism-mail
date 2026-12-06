@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useMailStore } from '../stores/mail'
 import {
   Inbox,
@@ -8,7 +8,9 @@ import {
   Star,
   KeyRound,
   Search,
-  X
+  X,
+  CheckCheck,
+  Trash2
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -66,6 +68,45 @@ const toggleStar = (mail) => {
 const clearSearchOnly = () => {
   store.searchQuery = ''
   store.fetchMails()
+}
+
+const folderNameMap = {
+  inbox: '收件箱',
+  starred: '旗标邮件',
+  sent: '已发送',
+  drafts: '草稿',
+  quarantine: '隔离区',
+  trash: '废纸篓'
+}
+
+const canBulkAct = computed(() => {
+  if (store.isBulkOperating) return false
+  return store.streamUnreadOnly ? store.displayedMails.length > 0 : store.totalMails > 0
+})
+
+const handleBulkRead = async () => {
+  if (!canBulkAct.value) return
+  await store.markScopeRead()
+}
+
+const handleBulkDelete = async () => {
+  if (!canBulkAct.value) return
+  const isTrash = store.selectedFolder === 'trash'
+  const scopePart = store.scopeLabel || '全部邮箱'
+  const folderCn = folderNameMap[store.selectedFolder] || store.selectedFolder
+  const searchPart = store.searchQuery ? `（搜索「${store.searchQuery}」）` : ''
+  const countHint = store.streamUnreadOnly ? '全部未读' : `全部 ${store.totalMails} 封`
+  const ok = await store.askConfirm({
+    title: isTrash ? '清空当前废纸篓' : '一键删除当前列表',
+    message: isTrash
+      ? `确认永久清空「${scopePart} · 废纸篓」${searchPart}中的${countHint}邮件吗？此操作无法撤销。`
+      : `确认将「${scopePart} · ${folderCn}」${searchPart}中的${countHint}邮件移至废纸篓吗？`,
+    confirmText: isTrash ? '永久清空' : '移至废纸篓',
+    danger: true
+  })
+  if (ok) {
+    await store.deleteScopeMails({ permanent: isTrash })
+  }
 }
 
 const formatTime = (iso) => {
@@ -172,6 +213,35 @@ const shouldHideBottomDivider = (idx) => {
         <span>完成</span>
         <X class="w-3 h-3" />
       </button>
+    </div>
+
+    <!-- Bulk Quick Actions Bar (Desktop & Mobile) -->
+    <div class="px-3.5 py-1.5 mac-hairline-b bg-[var(--bg-list)] flex items-center justify-between gap-2 text-[11.5px]">
+      <span class="text-[var(--label-secondary)] tabular-nums truncate">
+        {{ store.streamUnreadOnly ? `未读 ${store.displayedMails.length} 封` : `共 ${store.totalMails} 封` }}
+      </span>
+      <div class="flex items-center gap-1 flex-shrink-0">
+        <button
+          type="button"
+          @click="handleBulkRead"
+          :disabled="!canBulkAct"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[var(--label-secondary)] hover:text-[var(--apple-blue)] hover:bg-[var(--fill-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition"
+          title="将当前范围全部未读邮件标为已读"
+        >
+          <CheckCheck class="w-3.5 h-3.5" />
+          <span>一键已读</span>
+        </button>
+        <button
+          type="button"
+          @click="handleBulkDelete"
+          :disabled="!canBulkAct"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[var(--label-secondary)] hover:text-[var(--apple-red)] hover:bg-[var(--fill-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition"
+          :title="store.selectedFolder === 'trash' ? '永久清空当前废纸篓' : '将当前范围邮件一键移至废纸篓'"
+        >
+          <Trash2 class="w-3.5 h-3.5" />
+          <span>{{ store.selectedFolder === 'trash' ? '清空废纸篓' : '一键删除' }}</span>
+        </button>
+      </div>
     </div>
 
     <!-- Scrollable Apple Mail List -->

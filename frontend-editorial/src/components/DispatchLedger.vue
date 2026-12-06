@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { useMailStore, extractVerificationCode } from '../stores/mail'
-import { Search, X, RotateCw, Inbox, Paperclip, Star } from 'lucide-vue-next'
+import { Search, X, RotateCw, Inbox, Paperclip, Star, CheckCheck, Trash2 } from 'lucide-vue-next'
 
 const store = useMailStore()
 const searchInputRef = ref(null)
@@ -64,6 +64,35 @@ const toggleStar = (mail) => {
   store.updateMailStatus(mail.id, { is_starred: !mail.is_starred })
 }
 
+const canBulkAct = computed(() => {
+  if (store.isBulkOperating) return false
+  return store.streamUnreadOnly ? store.displayedMails.length > 0 : store.totalMails > 0
+})
+
+const handleBulkRead = async () => {
+  if (!canBulkAct.value) return
+  await store.markScopeRead()
+}
+
+const handleBulkDelete = async () => {
+  if (!canBulkAct.value) return
+  const isTrash = store.selectedFolder === 'trash'
+  const scopePart = store.scopeLabel || '全部邮箱'
+  const searchPart = store.searchQuery ? `（搜索「${store.searchQuery}」）` : ''
+  const countHint = store.streamUnreadOnly ? '全部未读' : `全部 ${store.totalMails} 封`
+  const ok = await store.askConfirm({
+    title: isTrash ? '清空当前废纸篓' : '一键删除当前列表',
+    message: isTrash
+      ? `确认永久清空「${scopePart} · 废纸篓」${searchPart}中的${countHint}邮件吗？此操作无法撤销。`
+      : `确认将「${scopePart} · ${folderMeta.value.cn}」${searchPart}中的${countHint}邮件移入废纸篓吗？`,
+    confirmText: isTrash ? '永久清空' : '移入废纸篓',
+    danger: true
+  })
+  if (ok) {
+    await store.deleteScopeMails({ permanent: isTrash })
+  }
+}
+
 const formatTime = (iso) => {
   if (!iso) return ''
   const dt = new Date(iso)
@@ -92,17 +121,41 @@ defineExpose({
   >
     <!-- Ledger Architectural Header -->
     <div class="px-4 pt-3 pb-3 border-b border-[var(--rule-medium)] space-y-2.5">
-      <!-- Top Rubric & Sync -->
-      <div class="flex items-center justify-between">
-        <span class="ed-rubric">02 / {{ folderMeta.en }}</span>
-        <button
-          @click="store.fetchMails(true)"
-          class="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition"
-          title="同步校验最新函件"
-        >
-          <RotateCw :class="['w-3 h-3', { 'animate-spin text-[var(--accent-vermilion)]': store.isLoadingMails }]" />
-          <span>同步</span>
-        </button>
+      <!-- Top Rubric & Quick Bulk Actions -->
+      <div class="flex items-center justify-between gap-2">
+        <span class="ed-rubric truncate">02 / {{ folderMeta.en }}</span>
+        <div class="flex items-center gap-2.5 flex-shrink-0">
+          <button
+            type="button"
+            @click="handleBulkRead"
+            :disabled="!canBulkAct"
+            class="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-35 disabled:cursor-not-allowed transition"
+            title="将当前范围全部未读邮件标为已读"
+          >
+            <CheckCheck class="w-3 h-3" />
+            <span>已读</span>
+          </button>
+          <button
+            type="button"
+            @click="handleBulkDelete"
+            :disabled="!canBulkAct"
+            class="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--ink-muted)] hover:text-[var(--accent-vermilion)] disabled:opacity-35 disabled:cursor-not-allowed transition"
+            :title="store.selectedFolder === 'trash' ? '永久清空当前废纸篓' : '将当前范围邮件一键移入废纸篓'"
+          >
+            <Trash2 class="w-3 h-3" />
+            <span>{{ store.selectedFolder === 'trash' ? '清空' : '删除' }}</span>
+          </button>
+          <span class="w-px h-3 bg-[var(--rule-medium)]" />
+          <button
+            type="button"
+            @click="store.fetchMails(true)"
+            class="inline-flex items-center gap-1 text-[10.5px] font-mono text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition"
+            title="同步校验最新函件"
+          >
+            <RotateCw :class="['w-3 h-3', { 'animate-spin text-[var(--accent-vermilion)]': store.isLoadingMails }]" />
+            <span>同步</span>
+          </button>
+        </div>
       </div>
 
       <!-- Serif Section Headline + Filter Tabs -->
@@ -112,7 +165,7 @@ defineExpose({
             {{ folderMeta.cn }}
           </h2>
           <span class="text-[11px] font-mono tabular-nums text-[var(--ink-muted)]">
-            / {{ store.displayedMails.length }}
+            / {{ store.streamUnreadOnly ? store.displayedMails.length : store.totalMails }}
           </span>
 
           <button

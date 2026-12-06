@@ -191,6 +191,7 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.mail.me.com')
 const smtpPort = ref(587)
 const selectedLabelIds = ref([])
+const syncHistory = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -291,6 +292,7 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
+        syncHistory.value = Boolean(editing.sync_history)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -299,6 +301,7 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
+        syncHistory.value = false
         showAdvanced.value = false
       }
     } else {
@@ -321,11 +324,21 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
+  sync_history: syncHistory.value,
   test_smtp: true
 })
 
+const isEditingExisting = computed(() => Boolean(store.editingExternalMailbox))
+
+const effectivePasswordPlaceholder = computed(() => {
+  if (isEditingExisting.value) {
+    return '留空则沿用已保存的授权码（改开关或备注无需重填）'
+  }
+  return currentProviderCfg.value.passwordPlaceholder
+})
+
 const handleTestConnection = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写完整的邮箱地址与授权码 / 应用专用密码' }
     return
   }
@@ -342,7 +355,7 @@ const handleTestConnection = async () => {
 }
 
 const handleSaveAndSync = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写完整的邮箱地址与授权码 / 应用专用密码' }
     return
   }
@@ -423,7 +436,7 @@ const handleSaveAndSync = async () => {
               <input
                 v-model="authPassword"
                 :type="showPassword ? 'text' : 'password'"
-                :placeholder="currentProviderCfg.passwordPlaceholder"
+                :placeholder="effectivePasswordPlaceholder"
                 class="w-full h-9 pl-3 pr-9 rounded-[9px] bg-[var(--bg-input-solid)] border border-[var(--separator-strong)] focus:border-[var(--apple-blue)] focus:ring-2 focus:ring-[var(--apple-blue)]/20 text-[12.5px] font-mono text-[var(--label-primary)] placeholder-[var(--label-secondary)] focus:outline-none transition"
               />
               <button
@@ -504,6 +517,45 @@ const handleSaveAndSync = async () => {
                 {{ currentProviderCfg.guideNote }}
               </p>
             </div>
+          </div>
+
+          <!-- macOS Inset Historical Mail Sync Toggle -->
+          <div class="rounded-[10px] border border-[var(--separator)] bg-[var(--fill-quaternary)] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="text-[12.5px] font-medium text-[var(--label-primary)]">同步历史邮件</span>
+                <span
+                  :class="[
+                    'px-1.5 py-0.5 rounded-[5px] text-[10px] font-medium',
+                    syncHistory
+                      ? 'bg-[var(--apple-blue)]/14 text-[var(--apple-blue)]'
+                      : 'bg-[var(--fill-tertiary)] text-[var(--label-secondary)]'
+                  ]"
+                >
+                  {{ syncHistory ? '拉取旧信' : '仅收新信' }}
+                </span>
+              </div>
+              <p class="text-[11px] leading-[1.5] text-[var(--label-secondary)]">
+                {{ syncHistory ? '开启后将在后台逐步拉取原收件箱中的历史邮件' : '默认关闭：仅接收接入后的新邮件，不拉取原邮箱历史旧信' }}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="syncHistory"
+              @click="syncHistory = !syncHistory"
+              :class="[
+                'relative inline-flex h-[22px] w-[38px] flex-shrink-0 items-center rounded-full transition-colors',
+                syncHistory ? 'bg-[var(--apple-green)]' : 'bg-[var(--fill-secondary)]'
+              ]"
+            >
+              <span
+                :class="[
+                  'inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow-sm transition-transform',
+                  syncHistory ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                ]"
+              />
+            </button>
           </div>
 
           <!-- Group Assignment Row -->

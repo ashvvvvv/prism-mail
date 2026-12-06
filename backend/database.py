@@ -216,8 +216,10 @@ class Mailbox(Base):
     smtp_port = Column(Integer, default=465)
     auth_password = Column(Text, default="")
     sync_status = Column(String(100), default="ok")
+    sync_history = Column(Boolean, default=True) # True=逐步拉取历史旧邮件；False=仅同步接入后的新邮件
     imap_uidvalidity = Column(String(50), default="")
     imap_backfill_cursor = Column(Integer, default=0)
+    imap_min_uid = Column(Integer, default=-1) # -1=未初始化基线；0=空收件箱基线；>0=仅拉取大于该UID的新邮件
     last_synced_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
@@ -334,8 +336,10 @@ _COLUMN_MIGRATIONS = [
     ("mailboxes", "smtp_port", "ALTER TABLE mailboxes ADD COLUMN smtp_port INTEGER DEFAULT 465"),
     ("mailboxes", "auth_password", "ALTER TABLE mailboxes ADD COLUMN auth_password VARCHAR(255) DEFAULT ''"),
     ("mailboxes", "sync_status", "ALTER TABLE mailboxes ADD COLUMN sync_status VARCHAR(100) DEFAULT 'ok'"),
+    ("mailboxes", "sync_history", "ALTER TABLE mailboxes ADD COLUMN sync_history BOOLEAN DEFAULT 1"),
     ("mailboxes", "imap_uidvalidity", "ALTER TABLE mailboxes ADD COLUMN imap_uidvalidity VARCHAR(50) DEFAULT ''"),
     ("mailboxes", "imap_backfill_cursor", "ALTER TABLE mailboxes ADD COLUMN imap_backfill_cursor INTEGER DEFAULT 0"),
+    ("mailboxes", "imap_min_uid", "ALTER TABLE mailboxes ADD COLUMN imap_min_uid INTEGER DEFAULT -1"),
     ("mailboxes", "last_synced_at", "ALTER TABLE mailboxes ADD COLUMN last_synced_at DATETIME"),
     ("mails", "is_deleted", "ALTER TABLE mails ADD COLUMN is_deleted BOOLEAN DEFAULT 0"),
     ("mails", "maildir_key", "ALTER TABLE mails ADD COLUMN maildir_key VARCHAR(255)"),

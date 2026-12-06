@@ -1356,5 +1356,183 @@ def test_domain_lifecycle_provisions_and_cleans_rfc_standard_aliases():
     assert "aliascheck.org" not in virt_after
 
 
+def test_external_mailbox_sync_history_toggle_and_baseline():
+    client = _admin_client()
+    eml = EmailMessage()
+    eml["From"] = "news@example.net"
+    eml["To"] = "nohist-toggle@gmail.com"
+    eml["Subject"] = "History toggle test"
+    eml.set_content("Body text")
+    raw = eml.as_bytes()
+
+    state = {"uids": [str(i) for i in range(1, 51)], "validity": "501", "opened": 0}
+
+    class FakeIMAP:
+        def __init__(self, *args, **kwargs):
+            state["opened"] += 1
+        def login(self, *args): pass
+        def _simple_command(self, *args): pass
+        def select(self, *args, **kwargs): return ("OK", [str(len(state["uids"])).encode()])
+        def response(self, code): return ("UIDVALIDITY", [state["validity"].encode()])
+        def uid(self, action, *args):
+            if action == "search":
+                return ("OK", [b" ".join(u.encode() for u in state["uids"])])
+            if action == "fetch":
+                return ("OK", [(b"1 (FLAGS ())", raw)])
+            raise AssertionError(action)
+        def logout(self): pass
+
+    fake_conn_res = {"inbox_total": 50, "clean_password": "app-secret-password", "message": "ok"}
+    with patch.object(main, "test_external_mailbox_connection", return_value=fake_conn_res), \
+         patch.object(main, "validate_external_mail_endpoint", return_value=["127.0.0.1"]), \
+         patch.object(main, "SafeIMAP4_SSL", FakeIMAP):
+        # 1. Default API creation has sync_history=False and pulls 0 old mails
+        r_create = client.post(
+            "/api/external-mailboxes",
+            headers=fixtures.CSRF_HEADERS,
+            json={
+                "address": "nohist-toggle@gmail.com",
+                "auth_password": "app-secret-password",
+                "provider": "gmail",
+                "name": "NoHist",
+            },
+        )
+        assert r_create.status_code == 200, r_create.text
+        body = r_create.json()
+        mb_id = body["id"]
+        assert body["sync_history"] is False
+        assert body["synced_new_mails"] == 0
+
+        with database.SessionLocal() as db:
+            mb = db.get(database.Mailbox, mb_id)
+            assert mb.sync_history is False
+            assert mb.imap_min_uid == 50
+            assert db.query(database.Mail).filter_by(mailbox_id=mb_id).count() == 0
+
+            # 2. Background backfill skips sync_history=False without even opening IMAP
+            opened_before = state["opened"]
+            assert main.backfill_single_external_mailbox(db, mb, max_fetch=30) == 0
+            assert state["opened"] == opened_before
+
+            # 3. New arriving email (UID 51) IS synced immediately
+            state["uids"].append("51")
+            assert main.sync_single_external_mailbox(db, mb, max_fetch=40) == 1
+            assert db.query(database.Mail).filter_by(mailbox_id=mb_id).count() == 1
+            assert db.query(database.Mail).filter_by(maildir_key=f"imap:{mb_id}:501:51").first() is not None
+
+        # 4. Updating with blank auth_password + sync_history=True reuses saved password and backfills history
+        r_enable = client.post(
+            "/api/external-mailboxes",
+            headers=fixtures.CSRF_HEADERS,
+            json={
+                "address": "nohist-toggle@gmail.com",
+                "auth_password": "",
+                "provider": "gmail",
+                "name": "NoHist Updated",
+                "sync_history": True,
+            },
+        )
+        assert r_enable.status_code == 200, r_enable.text
+        assert r_enable.json()["sync_history"] is True
+        assert r_enable.json()["synced_new_mails"] == 40
+
+        # 5. Empty initial inbox with sync_history=False locks baseline at 0 so UID 1 is NOT skipped
+        state["uids"] = []
+        state["validity"] = "707"
+        r_empty = client.post(
+            "/api/external-mailboxes",
+            headers=fixtures.CSRF_HEADERS,
+            json={
+                "address": "empty-nohist@gmail.com",
+                "auth_password": "app-secret-password",
+                "provider": "gmail",
+                "sync_history": False,
+            },
+        )
+        assert r_empty.status_code == 200, r_empty.text
+        empty_id = r_empty.json()["id"]
+        with database.SessionLocal() as db:
+            empty_mb = db.get(database.Mailbox, empty_id)
+            assert empty_mb.imap_min_uid == 0
+            state["uids"] = ["1"]
+            assert main.sync_single_external_mailbox(db, empty_mb, max_fetch=20) == 1
+            assert db.query(database.Mail).filter_by(maildir_key=f"imap:{empty_id}:707:1").first() is not None
+
+
+def test_bulk_mark_read_and_bulk_delete_scoped():
+    client = _admin_client()
+    with database.SessionLocal() as db:
+        dom = db.query(database.Domain).filter_by(name="policytest.org").first()
+        mb_a = database.Mailbox(domain_id=dom.id, prefix="bulka", address="bulka@policytest.org", name="Bulk A")
+        mb_b = database.Mailbox(domain_id=dom.id, prefix="bulkb", address="bulkb@policytest.org", name="Bulk B")
+        db.add_all([mb_a, mb_b])
+        db.commit()
+        db.refresh(mb_a)
+        db.refresh(mb_b)
+        dom_id, mb_a_id, mb_b_id = dom.id, mb_a.id, mb_b.id
+
+        db.add_all([
+            database.Mail(mailbox_id=mb_a_id, folder="inbox", sender="s@x.test", recipient="bulka@policytest.org", subject="Promo 1", preview="promo", body_text="promo", is_read=False),
+            database.Mail(mailbox_id=mb_a_id, folder="inbox", sender="s@x.test", recipient="bulka@policytest.org", subject="Important 1", preview="keep", body_text="keep", is_read=False),
+            database.Mail(mailbox_id=mb_b_id, folder="inbox", sender="s@x.test", recipient="bulkb@policytest.org", subject="Other Unread", preview="other", body_text="other", is_read=False),
+        ])
+        db.commit()
+
+    # 1. Bulk mark read scoped to mb_a only
+    r_read = client.post(
+        "/api/mails/bulk-read",
+        headers=fixtures.CSRF_HEADERS,
+        json={"mailbox_id": mb_a_id, "folder": "inbox"},
+    )
+    assert r_read.status_code == 200, r_read.text
+    assert r_read.json()["updated_count"] == 2
+
+    with database.SessionLocal() as db:
+        assert db.query(database.Mail).filter_by(mailbox_id=mb_a_id, is_read=False).count() == 0
+        assert db.query(database.Mail).filter_by(mailbox_id=mb_b_id, is_read=False).count() == 1
+
+    # 2. Bulk mark read via domain_id (exercises joined Mailbox filter on SQLite)
+    r_dom_read = client.post(
+        "/api/mails/bulk-read",
+        headers=fixtures.CSRF_HEADERS,
+        json={"domain_id": dom_id, "folder": "inbox", "search": "Other Unread"},
+    )
+    assert r_dom_read.status_code == 200, r_dom_read.text
+    assert r_dom_read.json()["updated_count"] == 1
+
+    # 3. Bulk delete scoped to search="Promo" moves only matching mail to trash
+    r_trash = client.post(
+        "/api/mails/bulk-delete",
+        headers=fixtures.CSRF_HEADERS,
+        json={"mailbox_id": mb_a_id, "folder": "inbox", "search": "Promo"},
+    )
+    assert r_trash.status_code == 200, r_trash.text
+    assert r_trash.json()["deleted_count"] == 1
+    assert r_trash.json()["permanent"] is False
+
+    with database.SessionLocal() as db:
+        promo = db.query(database.Mail).filter_by(mailbox_id=mb_a_id, subject="Promo 1").first()
+        keep = db.query(database.Mail).filter_by(mailbox_id=mb_a_id, subject="Important 1").first()
+        assert promo.folder == "trash" and promo.is_deleted is False
+        assert keep.folder == "inbox" and keep.is_deleted is False
+
+    # 4. Bulk delete in trash permanently soft-deletes only mb_a trash
+    r_empty = client.post(
+        "/api/mails/bulk-delete",
+        headers=fixtures.CSRF_HEADERS,
+        json={"mailbox_id": mb_a_id, "folder": "trash"},
+    )
+    assert r_empty.status_code == 200, r_empty.text
+    assert r_empty.json()["deleted_count"] == 1
+    assert r_empty.json()["permanent"] is True
+
+    with database.SessionLocal() as db:
+        promo = db.query(database.Mail).filter_by(mailbox_id=mb_a_id, subject="Promo 1").first()
+        keep = db.query(database.Mail).filter_by(mailbox_id=mb_a_id, subject="Important 1").first()
+        assert promo.is_deleted is True
+        assert keep.is_deleted is False
+
+
+
 
 

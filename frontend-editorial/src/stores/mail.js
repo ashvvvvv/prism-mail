@@ -101,6 +101,7 @@ export const useMailStore = defineStore('mail', {
     editingExternalMailbox: null,
 
     // Editorial Toasts & Confirm Dialog
+    isBulkOperating: false,
     toasts: [],
     confirmState: null
   }),
@@ -311,7 +312,7 @@ export const useMailStore = defineStore('mail', {
         this.fetchMails(),
         this.fetchCounts()
       ])
-      this.notify(`已添加外部邮箱 ${payload.address}`, 'success')
+      this.notify(data.message || `已添加外部邮箱 ${payload.address}`, 'success')
       return data
     },
 
@@ -834,6 +835,100 @@ export const useMailStore = defineStore('mail', {
       } catch (err) {
         this.notify(err.message || '删除邮件失败', 'error')
         throw err
+      }
+    },
+
+    buildBulkScopePayload(extra = {}) {
+      const payload = {
+        folder: this.selectedFolder || 'inbox',
+        unread_only: Boolean(this.streamUnreadOnly),
+        ...extra
+      }
+      if (this.selectedMailboxId) {
+        payload.mailbox_id = this.selectedMailboxId
+      } else if (this.selectedLabelId !== null && this.selectedLabelId !== undefined) {
+        payload.label_id = this.selectedLabelId
+      } else if (this.selectedSmartFilter) {
+        payload.smart_filter = this.selectedSmartFilter
+      } else if (this.selectedGroupId) {
+        payload.group_id = this.selectedGroupId
+      } else if (this.selectedDomainId) {
+        payload.domain_id = this.selectedDomainId
+      } else if (this.selectedRole) {
+        payload.role = this.selectedRole
+      }
+      if (this.selectedTag) {
+        payload.tag = this.selectedTag
+      }
+      if (this.searchQuery && this.searchQuery.trim()) {
+        payload.search = this.searchQuery.trim()
+      }
+      return payload
+    },
+
+    async markScopeRead() {
+      if (this.isBulkOperating) return
+      this.isBulkOperating = true
+      try {
+        const res = await fetch('/api/mails/bulk-read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.buildBulkScopePayload())
+        })
+        const data = await assertOkJson(res, '一键已读失败')
+        const updated = Number(data.updated_count || 0)
+        this.mails.forEach(m => {
+          m.is_read = true
+        })
+        if (this.selectedMail) this.selectedMail.is_read = true
+        if (this.selectedMailDetail) this.selectedMailDetail.is_read = true
+        await Promise.all([
+          this.fetchCounts(),
+          this.fetchGroupedMailboxes(),
+          this.fetchDomains(),
+          ...(this.streamUnreadOnly || this.selectedSmartFilter === 'unread' ? [this.fetchMails()] : [])
+        ])
+        this.notify(updated > 0 ? `已将 ${updated} 封邮件标为已读` : '当前范围已全部已读', 'success')
+        return data
+      } catch (err) {
+        this.notify(err.message || '一键已读失败', 'error')
+        throw err
+      } finally {
+        this.isBulkOperating = false
+      }
+    },
+
+    async deleteScopeMails({ permanent = false } = {}) {
+      if (this.isBulkOperating) return
+      this.isBulkOperating = true
+      try {
+        const res = await fetch('/api/mails/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.buildBulkScopePayload({ permanent }))
+        })
+        const data = await assertOkJson(res, '一键删除失败')
+        const deleted = Number(data.deleted_count || 0)
+        this.closeMail()
+        await Promise.all([
+          this.fetchMails(),
+          this.fetchCounts(),
+          this.fetchGroupedMailboxes(),
+          this.fetchDomains()
+        ])
+        if (deleted === 0) {
+          this.notify('当前范围没有可删除的邮件')
+        } else if (data.permanent) {
+          this.notify(`已永久清空 ${deleted} 封邮件`, 'success')
+        } else {
+          this.notify(`已将 ${deleted} 封邮件移入废纸篓`, 'success')
+        }
+        return data
+      } catch (err) {
+        this.notify(err.message || '一键删除失败', 'error')
+        throw err
+      } finally {
+        this.isBulkOperating = false
       }
     }
   }

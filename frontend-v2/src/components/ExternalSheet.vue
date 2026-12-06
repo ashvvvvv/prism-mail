@@ -191,6 +191,7 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.gmail.com')
 const smtpPort = ref(465)
 const selectedLabelIds = ref([])
+const syncHistory = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -291,6 +292,7 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
+        syncHistory.value = Boolean(editing.sync_history)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -299,6 +301,7 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
+        syncHistory.value = false
         showAdvanced.value = false
       }
     } else {
@@ -321,11 +324,21 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
+  sync_history: syncHistory.value,
   test_smtp: true
 })
 
+const isEditingExisting = computed(() => Boolean(store.editingExternalMailbox))
+
+const effectivePasswordPlaceholder = computed(() => {
+  if (isEditingExisting.value) {
+    return '留空则沿用已保存的授权码（改开关或备注无需重填）'
+  }
+  return currentProviderCfg.value.passwordPlaceholder
+})
+
 const handleTestConnection = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写邮箱地址与授权码' }
     return
   }
@@ -342,7 +355,7 @@ const handleTestConnection = async () => {
 }
 
 const handleSaveAndSync = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写邮箱地址与授权码' }
     return
   }
@@ -368,7 +381,9 @@ const handleSaveAndSync = async () => {
     >
       <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--border-hairline)]">
-          <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">接入外部邮箱</h3>
+          <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">
+            {{ isEditingExisting ? '编辑外部邮箱设置' : '接入外部邮箱' }}
+          </h3>
           <button @click="closeModal" class="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
             <X class="w-4 h-4" />
           </button>
@@ -414,7 +429,7 @@ const handleSaveAndSync = async () => {
               <input
                 v-model="authPassword"
                 :type="showPassword ? 'text' : 'password'"
-                :placeholder="currentProviderCfg.passwordPlaceholder"
+                :placeholder="effectivePasswordPlaceholder"
                 class="w-full bg-[var(--bg-input)] border border-[var(--border-hairline)] focus:border-[var(--border-focus)] rounded-xl pl-3 pr-9 py-2 text-[12.5px] font-mono text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition"
               />
               <button
@@ -495,6 +510,47 @@ const handleSaveAndSync = async () => {
                 {{ currentProviderCfg.guideNote }}
               </p>
             </div>
+          </div>
+
+          <!-- Historical Mail Sync Toggle -->
+          <div class="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="text-[12.5px] font-medium text-[var(--text-primary)]">同步历史邮件</span>
+                <span
+                  :class="[
+                    'px-1.5 py-0.5 rounded-md text-[10px] font-medium border',
+                    syncHistory
+                      ? 'bg-blue-500/12 border-blue-500/30 text-[var(--accent-blue,#3b82f6)]'
+                      : 'bg-[var(--bg-active)] border-[var(--border-hairline)] text-[var(--text-muted)]'
+                  ]"
+                >
+                  {{ syncHistory ? '拉取旧信' : '仅收新信' }}
+                </span>
+              </div>
+              <p class="text-[11px] leading-[1.5] text-[var(--text-muted)]">
+                {{ syncHistory ? '开启后将在后台逐步拉取原收件箱中的历史邮件' : '默认关闭：仅接收接入后的新邮件，不拉取原邮箱历史旧信' }}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="syncHistory"
+              @click="syncHistory = !syncHistory"
+              :class="[
+                'relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full border transition-colors',
+                syncHistory
+                  ? 'bg-[var(--accent-blue,#3b82f6)] border-[var(--accent-blue,#3b82f6)]'
+                  : 'bg-[var(--bg-input)] border-[var(--border-hairline)]'
+              ]"
+            >
+              <span
+                :class="[
+                  'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform',
+                  syncHistory ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                ]"
+              />
+            </button>
           </div>
 
           <!-- Group Pills -->

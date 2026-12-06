@@ -191,6 +191,7 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.gmail.com')
 const smtpPort = ref(465)
 const selectedLabelIds = ref([])
+const syncHistory = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -291,6 +292,7 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
+        syncHistory.value = Boolean(editing.sync_history)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -299,6 +301,7 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
+        syncHistory.value = false
         showAdvanced.value = false
       }
     } else {
@@ -321,11 +324,21 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
+  sync_history: syncHistory.value,
   test_smtp: true
 })
 
+const isEditingExisting = computed(() => Boolean(store.editingExternalMailbox))
+
+const effectivePasswordPlaceholder = computed(() => {
+  if (isEditingExisting.value) {
+    return '留空则沿用已保存的授权码（改开关或备注无需重填）'
+  }
+  return currentProviderCfg.value.passwordPlaceholder
+})
+
 const handleTestConnection = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写完整的外部邮箱地址与授权密码' }
     return
   }
@@ -342,7 +355,7 @@ const handleTestConnection = async () => {
 }
 
 const handleSaveAndSync = async () => {
-  if (!address.value.trim() || !authPassword.value.trim()) {
+  if (!address.value.trim() || (!authPassword.value.trim() && !isEditingExisting.value)) {
     statusMsg.value = { type: 'error', text: '请填写完整的外部邮箱地址与授权密码' }
     return
   }
@@ -419,7 +432,7 @@ const handleSaveAndSync = async () => {
                 <input
                   v-model="authPassword"
                   :type="showPassword ? 'text' : 'password'"
-                  :placeholder="currentProviderCfg.passwordPlaceholder"
+                  :placeholder="effectivePasswordPlaceholder"
                   class="w-full bg-[var(--bg-input)] border border-[var(--rule-medium)] focus:border-[var(--rule-strong)] rounded-[2px] pl-3 pr-9 py-2 text-[12.5px] font-mono text-[var(--ink-primary)] placeholder-[var(--ink-faint)] focus:outline-none transition"
                 />
                 <button
@@ -500,6 +513,49 @@ const handleSaveAndSync = async () => {
                   {{ currentProviderCfg.guideNote }}
                 </p>
               </div>
+            </div>
+
+            <!-- Historical Mail Sync Toggle -->
+            <div class="rounded-[2px] border border-[var(--rule-medium)] bg-[var(--bg-ledger)] px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex items-center gap-2">
+                  <span class="text-[12.5px] font-medium text-[var(--ink-primary)]">同步历史邮件</span>
+                  <span
+                    :class="[
+                      'px-1.5 py-0.5 text-[10px] font-mono rounded-[2px] border',
+                      syncHistory
+                        ? 'bg-[var(--accent-vermilion-soft)] border-[var(--accent-vermilion-border)] text-[var(--accent-vermilion)]'
+                        : 'bg-[var(--bg-subtle)] border-[var(--rule-faint)] text-[var(--ink-muted)]'
+                    ]"
+                  >
+                    {{ syncHistory ? '拉取旧信' : '仅收新信' }}
+                  </span>
+                </div>
+                <p class="text-[11px] leading-[1.5] text-[var(--ink-muted)]">
+                  {{ syncHistory ? '开启后将在后台逐步拉取原收件箱中的历史邮件' : '默认关闭：仅接收接入后的新邮件，不拉取原邮箱历史旧信' }}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="syncHistory"
+                @click="syncHistory = !syncHistory"
+                :class="[
+                  'relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full border transition-colors',
+                  syncHistory
+                    ? 'bg-[var(--ink-primary)] border-[var(--ink-primary)]'
+                    : 'bg-[var(--bg-subtle)] border-[var(--rule-medium)]'
+                ]"
+              >
+                <span
+                  :class="[
+                    'inline-block h-3.5 w-3.5 transform rounded-full transition-transform',
+                    syncHistory
+                      ? 'translate-x-[18px] bg-[var(--bg-salon)]'
+                      : 'translate-x-[2px] bg-[var(--ink-muted)]'
+                  ]"
+                />
+              </button>
             </div>
 
             <!-- Group Assignment -->

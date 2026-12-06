@@ -1811,6 +1811,8 @@ def sync_single_external_mailbox(
 
             uidvalidity = _read_imap_uidvalidity(imap)
             previous_uidvalidity = (mb.imap_uidvalidity or "").strip()
+            uidvalidity_changed = bool(previous_uidvalidity and previous_uidvalidity != uidvalidity)
+            sync_history = bool(getattr(mb, "sync_history", True))
             if not previous_uidvalidity:
                 # Migrate old unversioned keys and cached MIME paths once so an existing
                 # inbox is not duplicated at upgrade time.
@@ -1832,9 +1834,10 @@ def sync_single_external_mailbox(
                                     row.maildir_path = versioned_cache
                             except OSError:
                                 pass
-            elif previous_uidvalidity != uidvalidity:
-                # Reset historical cursor cleanly inside the new UIDVALIDITY namespace.
+            elif uidvalidity_changed:
+                # Reset historical cursor & baseline cleanly inside the new UIDVALIDITY namespace.
                 mb.imap_backfill_cursor = 0
+                mb.imap_min_uid = -1
             # UIDVALIDITY changes are a new UID namespace; preserve old messages
             # and their cached MIME data instead of reusing their identifiers.
             mb.imap_uidvalidity = uidvalidity
@@ -1843,6 +1846,9 @@ def sync_single_external_mailbox(
 
             typ, search_data = imap.uid("search", None, "ALL")
             if typ != "OK" or not search_data or not search_data[0]:
+                if not sync_history and (mb.imap_min_uid is None or int(mb.imap_min_uid) < 0 or uidvalidity_changed):
+                    mb.imap_min_uid = 0
+                    mb.imap_backfill_cursor = 0
                 mb.sync_status = "ok"
                 mb.last_synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 db.commit()
@@ -1850,16 +1856,51 @@ def sync_single_external_mailbox(
                 return 0
 
             all_uids = search_data[0].split()
+            parsed_uids: List[str] = []
+            for raw_uid in all_uids:
+                uid_str = (raw_uid.decode("utf-8", errors="ignore") if isinstance(raw_uid, bytes) else str(raw_uid)).strip()
+                if uid_str.isascii() and uid_str.isdecimal():
+                    parsed_uids.append(uid_str)
+
+            if not parsed_uids:
+                if not sync_history and (mb.imap_min_uid is None or int(mb.imap_min_uid) < 0 or uidvalidity_changed):
+                    mb.imap_min_uid = 0
+                    mb.imap_backfill_cursor = 0
+                mb.sync_status = "ok"
+                mb.last_synced_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.commit()
+                imap.logout()
+                return 0
+
             existing_keys = {
                 row[0]
                 for row in db.query(Mail.maildir_key).filter(Mail.mailbox_id == mb.id).all()
                 if row[0]
             }
 
+            min_uid_cutoff = -1
+            effective_mode = mode
+            if not sync_history:
+                effective_mode = "realtime"
+                if mb.imap_min_uid is None or int(mb.imap_min_uid) < 0 or uidvalidity_changed:
+                    key_prefix = f"imap:{mb.id}:{uidvalidity}:"
+                    existing_numeric_uids = []
+                    for k in existing_keys:
+                        if k.startswith(key_prefix):
+                            suffix = k[len(key_prefix):]
+                            if suffix.isascii() and suffix.isdecimal():
+                                existing_numeric_uids.append(int(suffix))
+                    if (not uidvalidity_changed) and existing_numeric_uids:
+                        mb.imap_min_uid = max(existing_numeric_uids)
+                    else:
+                        mb.imap_min_uid = max(int(u) for u in parsed_uids)
+                    mb.imap_backfill_cursor = max(int(mb.imap_backfill_cursor or 0), int(mb.imap_min_uid))
+                    db.commit()
+                min_uid_cutoff = int(mb.imap_min_uid)
+
             missing_uids: List[str] = []
-            for raw_uid in all_uids:
-                uid_str = (raw_uid.decode("utf-8", errors="ignore") if isinstance(raw_uid, bytes) else str(raw_uid)).strip()
-                if not (uid_str.isascii() and uid_str.isdecimal()):
+            for uid_str in parsed_uids:
+                if not sync_history and int(uid_str) <= min_uid_cutoff:
                     continue
                 key = f"imap:{mb.id}:{uidvalidity}:{uid_str}"
                 if key not in existing_keys:
@@ -1871,9 +1912,9 @@ def sync_single_external_mailbox(
             if len(missing_uids) <= cap:
                 selected_uids = list(reversed(missing_uids))
                 backfill_selected = list(missing_uids)
-            elif mode == "realtime":
+            elif effective_mode == "realtime":
                 selected_uids = list(reversed(missing_uids[-cap:]))
-            elif mode == "backfill":
+            elif effective_mode == "backfill":
                 cursor = int(mb.imap_backfill_cursor or 0)
                 after_cursor = [u for u in missing_uids if int(u) > cursor]
                 pool = after_cursor if after_cursor else missing_uids
@@ -2015,6 +2056,8 @@ def sync_single_external_mailbox(
 
 def backfill_single_external_mailbox(db: Session, mb: Mailbox, max_fetch: int = 40) -> int:
     """Advance historical IMAP backfill for a single external mailbox using its cursor."""
+    if not getattr(mb, "sync_history", True):
+        return 0
     return sync_single_external_mailbox(db, mb, max_fetch=max_fetch, mode="backfill")
 
 
@@ -2234,6 +2277,7 @@ def list_domains(db: Session = Depends(get_db)):
                 "smtp_host": m.smtp_host or "",
                 "smtp_port": m.smtp_port or 465,
                 "sync_status": m.sync_status or "ok",
+                "sync_history": bool(getattr(m, "sync_history", True)),
                 "last_synced_at": format_utc_iso(m.last_synced_at) if m.last_synced_at else None,
                 "unread_count": unread,
                 "created_at": format_utc_iso(m.created_at)
@@ -2456,7 +2500,7 @@ def delete_mailbox(mailbox_id: int, db: Session = Depends(get_db)):
 # ----------------- EXTERNAL THIRD-PARTY MAILBOXES API -----------------
 class ExternalMailboxPayload(BaseModel):
     address: str
-    auth_password: str
+    auth_password: Optional[str] = ""
     name: Optional[str] = ""
     provider: Optional[str] = "auto"
     imap_host: Optional[str] = ""
@@ -2465,19 +2509,36 @@ class ExternalMailboxPayload(BaseModel):
     smtp_port: Optional[int] = 465
     label_ids: Optional[List[int]] = None
     is_vip: Optional[bool] = False
+    sync_history: Optional[bool] = None
     test_smtp: Optional[bool] = True
+
+def _resolve_external_auth_password(
+    raw_password: Optional[str],
+    existing_mb: Optional[Mailbox],
+    cfg: Dict[str, Any],
+) -> str:
+    pwd = (raw_password or "").strip()
+    if pwd:
+        return pwd
+    if existing_mb and getattr(existing_mb, "is_external", False):
+        same_imap = (cfg.get("imap_host") or "").strip().lower() == (existing_mb.imap_host or "").strip().lower()
+        same_smtp = (cfg.get("smtp_host") or "").strip().lower() == (existing_mb.smtp_host or "").strip().lower()
+        if same_imap and same_smtp:
+            saved = (existing_mb.get_auth_password() or "").strip()
+            if saved:
+                return saved
+        raise HTTPException(status_code=400, detail="修改服务器地址后请重新输入邮箱授权码或应用专用密码")
+    raise HTTPException(status_code=400, detail="请输入邮箱授权码或应用专用密码")
 
 @app.get("/api/external-providers")
 def list_external_providers():
     return list(EXTERNAL_PROVIDERS.values())
 
 @app.post("/api/external-mailboxes/test")
-def api_test_external_mailbox(payload: ExternalMailboxPayload):
+def api_test_external_mailbox(payload: ExternalMailboxPayload, db: Session = Depends(get_db)):
     addr = payload.address.strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="请输入完整的邮箱地址（如 example@gmail.com 或 123456@qq.com）")
-    if not payload.auth_password or not payload.auth_password.strip():
-        raise HTTPException(status_code=400, detail="请输入邮箱授权码或应用专用密码")
 
     cfg = resolve_external_provider_config(
         address=addr,
@@ -2490,9 +2551,12 @@ def api_test_external_mailbox(payload: ExternalMailboxPayload):
     if not cfg["imap_host"]:
         raise HTTPException(status_code=400, detail="请填写 IMAP 服务器地址")
 
+    existing_mb = db.query(Mailbox).filter(Mailbox.address == addr).first()
+    effective_pwd = _resolve_external_auth_password(payload.auth_password, existing_mb, cfg)
+
     res = test_external_mailbox_connection(
         address=addr,
-        password=payload.auth_password,
+        password=effective_pwd,
         imap_host=cfg["imap_host"],
         imap_port=cfg["imap_port"],
         smtp_host=cfg["smtp_host"],
@@ -2515,8 +2579,6 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
     addr = payload.address.strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="请输入完整的邮箱地址（如 example@gmail.com 或 123456@qq.com）")
-    if not payload.auth_password or not payload.auth_password.strip():
-        raise HTTPException(status_code=400, detail="请输入邮箱授权码或应用专用密码")
 
     raw_pfx, raw_dom = addr.split("@", 1)
     pfx = validate_mailbox_prefix(raw_pfx)
@@ -2542,9 +2604,11 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
     if not cfg["imap_host"]:
         raise HTTPException(status_code=400, detail="请填写 IMAP 服务器地址")
 
+    effective_pwd = _resolve_external_auth_password(payload.auth_password, existing_mb, cfg)
+
     conn_res = test_external_mailbox_connection(
         address=addr,
-        password=payload.auth_password,
+        password=effective_pwd,
         imap_host=cfg["imap_host"],
         imap_port=cfg["imap_port"],
         smtp_host=cfg["smtp_host"],
@@ -2575,6 +2639,7 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
     if mb:
         if not getattr(mb, "is_external", False):
             raise HTTPException(status_code=400, detail="本地系统邮箱不支持原地覆盖为外部互联邮箱")
+        prev_sync_history = bool(getattr(mb, "sync_history", True))
         mb.name = (payload.name or "").strip() or mb.name or pfx
         mb.is_external = True
         mb.provider = cfg["provider"]
@@ -2586,10 +2651,19 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         mb.sync_status = "ok"
         if payload.is_vip is not None:
             mb.is_vip = payload.is_vip
+        if payload.sync_history is not None:
+            new_sync_history = bool(payload.sync_history)
+            mb.sync_history = new_sync_history
+            if new_sync_history and not prev_sync_history:
+                mb.imap_min_uid = -1
+                mb.imap_backfill_cursor = 0
+            elif (not new_sync_history) and prev_sync_history:
+                mb.imap_min_uid = -1
         db.commit()
         is_new_ext_mb = False
     else:
         is_new_ext_mb = True
+        initial_sync_history = bool(payload.sync_history) if payload.sync_history is not None else False
         grp_core = (
             db.query(MailboxGroup)
             .filter(MailboxGroup.name.in_(["常用邮箱", "核心日常与管理"]))
@@ -2611,7 +2685,9 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
             imap_port=cfg["imap_port"],
             smtp_host=cfg["smtp_host"],
             smtp_port=cfg["smtp_port"],
-            sync_status="ok"
+            sync_status="ok",
+            sync_history=initial_sync_history,
+            imap_min_uid=-1,
         )
         mb.set_auth_password(clean_pwd)
         db.add(mb)
@@ -2636,8 +2712,16 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
             db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lbl_core.id))
             db.commit()
 
-    # Run initial sync immediately so user sees their emails right away
+    # Run initial sync immediately (if sync_history=False, this locks baseline UID without pulling old mail)
     synced_count = sync_single_external_mailbox(db, mb, max_fetch=40)
+    action_word = "成功接入" if is_new_ext_mb else "已更新"
+    if not bool(getattr(mb, "sync_history", True)):
+        if synced_count > 0:
+            msg = f"{action_word} {mb.address}（仅同步后续新邮件，本次拉取 {synced_count} 封新邮件）"
+        else:
+            msg = f"{action_word} {mb.address}，已设为仅同步后续新邮件"
+    else:
+        msg = f"{action_word} {mb.address}，已同步 {synced_count} 封邮件"
 
     return {
         "status": "success",
@@ -2645,8 +2729,9 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         "address": mb.address,
         "name": mb.name,
         "provider": mb.provider,
+        "sync_history": bool(getattr(mb, "sync_history", True)),
         "synced_new_mails": synced_count,
-        "message": f"成功接入 {mb.address}，已同步 {synced_count} 封邮件"
+        "message": msg
     }
 
 @app.post("/api/external-mailboxes/{mailbox_id}/sync")
@@ -3073,6 +3158,7 @@ def get_grouped_mailboxes(
             "smtp_host": mb.smtp_host or "",
             "smtp_port": mb.smtp_port or 465,
             "sync_status": mb.sync_status or "ok",
+            "sync_history": bool(getattr(mb, "sync_history", True)),
             "last_synced_at": format_utc_iso(mb.last_synced_at) if mb.last_synced_at else None,
             "unread_count": unread_map.get(mb.id, 0),
             "created_at": format_utc_iso(mb.created_at)
@@ -3988,6 +4074,115 @@ def delete_mail(mail_id: int, permanent: bool = False, db: Session = Depends(get
 
     db.commit()
     return {"status": "deleted"}
+
+
+class MailBulkScopePayload(BaseModel):
+    folder: str = "inbox"
+    domain_id: Optional[int] = None
+    mailbox_id: Optional[int] = None
+    label_id: Optional[int] = None
+    smart_filter: Optional[str] = None
+    group_id: Optional[int] = None
+    role: Optional[str] = None
+    tag: Optional[str] = None
+    search: Optional[str] = None
+    unread_only: bool = False
+    permanent: bool = False
+
+
+_VALID_BULK_FOLDERS = ("inbox", "sent", "drafts", "trash", "starred", "archive", "junk")
+
+
+def _build_scoped_mail_query(db: Session, payload: MailBulkScopePayload):
+    folder = (payload.folder or "inbox").strip().lower()
+    if folder not in _VALID_BULK_FOLDERS:
+        raise HTTPException(status_code=400, detail="无效的文件夹名称")
+
+    query = apply_mail_scope_filters(
+        db.query(Mail),
+        db,
+        domain_id=payload.domain_id,
+        mailbox_id=payload.mailbox_id,
+        label_id=payload.label_id,
+        smart_filter=payload.smart_filter,
+        group_id=payload.group_id,
+        role=payload.role,
+        tag=payload.tag,
+    )
+    if folder == "starred":
+        query = query.filter(Mail.is_starred == True, Mail.folder != "trash")
+    else:
+        query = query.filter(Mail.folder == folder)
+
+    if payload.search and payload.search.strip():
+        p = f"%{_escape_like(payload.search.strip())}%"
+        query = query.filter(
+            or_(
+                Mail.subject.ilike(p, escape="\\"),
+                Mail.sender.ilike(p, escape="\\"),
+                Mail.recipient.ilike(p, escape="\\"),
+                Mail.preview.ilike(p, escape="\\"),
+                Mail.body_text.ilike(p, escape="\\"),
+            )
+        )
+
+    if payload.unread_only:
+        query = query.filter(Mail.is_read == False)
+
+    return query, folder
+
+
+@app.post("/api/mails/bulk-read")
+def bulk_mark_mails_read(payload: MailBulkScopePayload, db: Session = Depends(get_db)):
+    query, _ = _build_scoped_mail_query(db, payload)
+    unread_ids = [row[0] for row in query.filter(Mail.is_read == False).with_entities(Mail.id).all()]
+    if not unread_ids:
+        return {"status": "success", "updated_count": 0}
+
+    chunk_size = 500
+    for i in range(0, len(unread_ids), chunk_size):
+        chunk = unread_ids[i : i + chunk_size]
+        db.query(Mail).filter(Mail.id.in_(chunk)).update(
+            {Mail.is_read: True},
+            synchronize_session=False,
+        )
+    db.commit()
+    return {"status": "success", "updated_count": len(unread_ids)}
+
+
+@app.post("/api/mails/bulk-delete")
+def bulk_delete_mails(payload: MailBulkScopePayload, db: Session = Depends(get_db)):
+    query, folder = _build_scoped_mail_query(db, payload)
+    is_permanent = bool(payload.permanent or folder == "trash")
+
+    if is_permanent:
+        rows = query.all()
+        if not rows:
+            return {"status": "deleted", "deleted_count": 0, "permanent": True}
+        _cleanup_mail_cache_files(rows)
+        for m in rows:
+            m.is_deleted = True
+            if m.maildir_path and _is_allowed_mail_storage_file(m.maildir_path):
+                try:
+                    os.remove(os.path.realpath(m.maildir_path))
+                except Exception:
+                    pass
+        db.commit()
+        return {"status": "deleted", "deleted_count": len(rows), "permanent": True}
+
+    mail_ids = [row[0] for row in query.with_entities(Mail.id).all()]
+    if not mail_ids:
+        return {"status": "trashed", "deleted_count": 0, "permanent": False}
+
+    chunk_size = 500
+    for i in range(0, len(mail_ids), chunk_size):
+        chunk = mail_ids[i : i + chunk_size]
+        db.query(Mail).filter(Mail.id.in_(chunk)).update(
+            {Mail.folder: "trash"},
+            synchronize_session=False,
+        )
+    db.commit()
+    return {"status": "trashed", "deleted_count": len(mail_ids), "permanent": False}
 
 # ==============================================================================
 # EXTERNAL AI AGENT / HARNESS API SUITE (FOR HERMES & AUTOMATION AGENTS)
