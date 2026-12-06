@@ -83,7 +83,6 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.mail.me.com')
 const smtpPort = ref(587)
 const selectedLabelIds = ref([])
-const isVip = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -172,7 +171,6 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
-        isVip.value = Boolean(editing.is_vip)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -181,7 +179,6 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
-        isVip.value = false
         showAdvanced.value = false
       }
     } else {
@@ -204,7 +201,6 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
-  is_vip: isVip.value,
   test_smtp: true
 })
 
@@ -312,50 +308,23 @@ const handleSaveAndSync = async () => {
             <p class="text-[11px] text-[var(--label-secondary)] px-1">{{ currentProviderCfg.guide }}</p>
           </div>
 
-          <!-- Group Assignment & VIP Row -->
-          <div class="space-y-2 pt-0.5">
-            <div v-if="availableLabels.length > 0" class="flex flex-wrap gap-1.5">
-              <button
-                v-for="lbl in availableLabels"
-                :key="lbl.id"
-                type="button"
-                @click="toggleLabel(lbl.id)"
-                :class="[
-                  'px-2.5 py-1 rounded-[7px] text-[11.5px] flex items-center gap-1.5 transition border',
-                  selectedLabelIds.includes(lbl.id)
-                    ? 'bg-[var(--fill-active-subtle)] border-[var(--apple-blue)] text-[var(--apple-blue)] font-medium'
-                    : 'bg-[var(--fill-quaternary)] border-[var(--separator)] text-[var(--label-primary)] hover:bg-[var(--fill-hover)]'
-                ]"
-              >
-                <span>{{ lbl.name }}</span>
-                <Check v-if="selectedLabelIds.includes(lbl.id)" class="w-3 h-3" />
-              </button>
-            </div>
-
-            <div
-              @click="isVip = !isVip"
-              class="flex items-center justify-between px-3 py-2 rounded-[9px] bg-[var(--fill-quaternary)] border border-[var(--separator)] cursor-pointer"
+          <!-- Group Assignment Row -->
+          <div v-if="availableLabels.length > 0" class="flex flex-wrap gap-1.5 pt-0.5">
+            <button
+              v-for="lbl in availableLabels"
+              :key="lbl.id"
+              type="button"
+              @click="toggleLabel(lbl.id)"
+              :class="[
+                'px-2.5 py-1 rounded-[7px] text-[11.5px] flex items-center gap-1.5 transition border',
+                selectedLabelIds.includes(lbl.id)
+                  ? 'bg-[var(--fill-active-subtle)] border-[var(--apple-blue)] text-[var(--apple-blue)] font-medium'
+                  : 'bg-[var(--fill-quaternary)] border-[var(--separator)] text-[var(--label-primary)] hover:bg-[var(--fill-hover)]'
+              ]"
             >
-              <span class="text-[12.5px] text-[var(--label-primary)] font-medium">
-                标记为 VIP 重点邮箱
-              </span>
-              <button
-                type="button"
-                role="switch"
-                :aria-checked="isVip"
-                :class="[
-                  'w-[34px] h-[20px] rounded-full p-[2px] transition-colors flex items-center',
-                  isVip ? 'bg-[#34C759]' : 'bg-[var(--fill-secondary)]'
-                ]"
-              >
-                <span
-                  :class="[
-                    'w-[16px] h-[16px] rounded-full bg-white shadow transition-transform',
-                    isVip ? 'translate-x-[14px]' : 'translate-x-0'
-                  ]"
-                />
-              </button>
-            </div>
+              <span>{{ lbl.name }}</span>
+              <Check v-if="selectedLabelIds.includes(lbl.id)" class="w-3 h-3" />
+            </button>
           </div>
 
           <!-- Collapsible IMAP / SMTP Server Settings -->

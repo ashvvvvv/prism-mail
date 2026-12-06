@@ -439,6 +439,50 @@ export const useMailStore = defineStore('mail', {
       }
     },
 
+    async reorderGroupMailboxes({ groupId, labelId = null, domainId = null, mailboxIds = [] }) {
+      if (!Array.isArray(mailboxIds) || mailboxIds.length === 0) return
+      const reorderList = (list) => {
+        if (!Array.isArray(list)) return list
+        const byId = new Map(list.map(item => [item.id, item]))
+        const next = []
+        for (const id of mailboxIds) {
+          if (byId.has(id)) {
+            next.push(byId.get(id))
+            byId.delete(id)
+          }
+        }
+        for (const rest of byId.values()) next.push(rest)
+        return next
+      }
+      if (this.groupedData && Array.isArray(this.groupedData.groups)) {
+        const target = this.groupedData.groups.find(g => g.group_id === groupId)
+        if (target && Array.isArray(target.mailboxes)) {
+          target.mailboxes = reorderList(target.mailboxes)
+        }
+      }
+      if (domainId && Array.isArray(this.domains)) {
+        const dom = this.domains.find(d => d.id === domainId)
+        if (dom && Array.isArray(dom.mailboxes)) {
+          dom.mailboxes = reorderList(dom.mailboxes)
+        }
+      }
+      try {
+        await fetch('/api/mailboxes/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mailbox_ids: mailboxIds,
+            label_id: labelId,
+            domain_id: domainId
+          })
+        })
+        await this.fetchGroupedMailboxes()
+        if (domainId) await this.fetchDomains()
+      } catch (e) {
+        console.error('Failed to reorder mailboxes', e)
+      }
+    },
+
     async fetchGroupedMailboxes(mode = this.groupingMode) {
       this.groupingMode = mode
       try {

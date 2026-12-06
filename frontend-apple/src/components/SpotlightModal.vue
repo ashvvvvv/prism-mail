@@ -299,17 +299,6 @@ const handleEnter = () => {
 
             <div class="flex items-center gap-2 flex-shrink-0 ml-2">
               <span
-                v-if="item.vip"
-                :class="[
-                  'px-1.5 py-[1px] rounded-[5px] text-[10px] font-mono',
-                  activeIdx === idx
-                    ? 'bg-white/22 text-white'
-                    : 'bg-[var(--fill-tertiary)] text-[var(--label-secondary)]'
-                ]"
-              >
-                VIP
-              </span>
-              <span
                 v-if="item.unread"
                 :class="[
                   'px-1.5 py-[1px] rounded-[5px] text-[11px] font-mono tabular-nums',

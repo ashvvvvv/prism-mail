@@ -83,7 +83,6 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.gmail.com')
 const smtpPort = ref(465)
 const selectedLabelIds = ref([])
-const isVip = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -172,7 +171,6 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
-        isVip.value = Boolean(editing.is_vip)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -181,7 +179,6 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
-        isVip.value = false
         showAdvanced.value = false
       }
     } else {
@@ -204,7 +201,6 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
-  is_vip: isVip.value,
   test_smtp: true
 })
 

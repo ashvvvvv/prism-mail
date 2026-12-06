@@ -83,7 +83,6 @@ const imapPort = ref(993)
 const smtpHost = ref('smtp.gmail.com')
 const smtpPort = ref(465)
 const selectedLabelIds = ref([])
-const isVip = ref(false)
 const showAdvanced = ref(false)
 
 const isTesting = ref(false)
@@ -172,7 +171,6 @@ watch(
         smtpHost.value = editing.smtp_host || ''
         smtpPort.value = editing.smtp_port || 465
         selectedLabelIds.value = [...(editing.label_ids || (editing.labels ? editing.labels.map(l => l.id) : []))]
-        isVip.value = Boolean(editing.is_vip)
         showAdvanced.value = selectedProvider.value === 'custom'
       } else {
         selectProvider('gmail')
@@ -181,7 +179,6 @@ watch(
         remarkName.value = ''
         const defaultLbl = availableLabels.value.find(l => l.name === '常用邮箱' || l.name === '核心日常与管理') || availableLabels.value[0]
         selectedLabelIds.value = defaultLbl ? [defaultLbl.id] : []
-        isVip.value = false
         showAdvanced.value = false
       }
     } else {
@@ -204,7 +201,6 @@ const buildPayload = () => ({
   smtp_host: smtpHost.value.trim(),
   smtp_port: Number(smtpPort.value) || 465,
   label_ids: selectedLabelIds.value,
-  is_vip: isVip.value,
   test_smtp: true
 })
 
@@ -308,30 +304,23 @@ const handleSaveAndSync = async () => {
               <p class="text-[11px] text-[var(--ink-muted)]">{{ currentProviderCfg.guide }}</p>
             </div>
 
-            <!-- Group Assignment & VIP -->
-            <div class="space-y-2 pt-0.5">
-              <div v-if="availableLabels.length > 0" class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="lbl in availableLabels"
-                  :key="lbl.id"
-                  type="button"
-                  @click="toggleLabel(lbl.id)"
-                  :class="[
-                    'px-2.5 py-1 rounded-[2px] text-[11.5px] flex items-center gap-1.5 transition border',
-                    selectedLabelIds.includes(lbl.id)
-                      ? 'bg-[var(--bg-active)] border-[var(--rule-strong)] text-[var(--ink-primary)] font-medium'
-                      : 'bg-[var(--bg-input)] border-[var(--rule-faint)] text-[var(--ink-secondary)] hover:border-[var(--rule-medium)]'
-                  ]"
-                >
-                  <span>{{ lbl.name }}</span>
-                  <Check v-if="selectedLabelIds.includes(lbl.id)" class="w-3 h-3 text-[var(--accent-vermilion)]" />
-                </button>
-              </div>
-
-              <label class="inline-flex items-center gap-2 text-[12px] text-[var(--ink-secondary)] cursor-pointer select-none">
-                <input type="checkbox" v-model="isVip" class="w-3.5 h-3.5 accent-[#C84B31]" />
-                <span>标记为重点关注信箱 (VIP)</span>
-              </label>
+            <!-- Group Assignment -->
+            <div v-if="availableLabels.length > 0" class="flex flex-wrap gap-1.5 pt-0.5">
+              <button
+                v-for="lbl in availableLabels"
+                :key="lbl.id"
+                type="button"
+                @click="toggleLabel(lbl.id)"
+                :class="[
+                  'px-2.5 py-1 rounded-[2px] text-[11.5px] flex items-center gap-1.5 transition border',
+                  selectedLabelIds.includes(lbl.id)
+                    ? 'bg-[var(--bg-active)] border-[var(--rule-strong)] text-[var(--ink-primary)] font-medium'
+                    : 'bg-[var(--bg-input)] border-[var(--rule-faint)] text-[var(--ink-secondary)] hover:border-[var(--rule-medium)]'
+                ]"
+              >
+                <span>{{ lbl.name }}</span>
+                <Check v-if="selectedLabelIds.includes(lbl.id)" class="w-3 h-3 text-[var(--accent-vermilion)]" />
+              </button>
             </div>
 
             <!-- Advanced IMAP / SMTP Server Parameters -->

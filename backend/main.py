@@ -1137,7 +1137,7 @@ def sync_maildir_to_db(
                         address=full_address,
                         name="主邮箱" if prefix == "admin" else prefix,
                         is_default=(prefix == "admin"),
-                        is_vip=(role == "admin")
+                        is_vip=False
                     )
                     db.add(mb)
                     db.commit()
@@ -2114,7 +2114,7 @@ def list_domains(db: Session = Depends(get_db)):
     for d in domains:
         mbs = []
         domain_unread = 0
-        for m in d.mailboxes:
+        for m in sorted(d.mailboxes, key=lambda item: (item.sort_order or 0, item.id)):
             unread = db.query(Mail).filter(
                 Mail.mailbox_id == m.id,
                 Mail.is_read == False,
@@ -2217,7 +2217,7 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
         name="主邮箱",
         role="admin",
         is_default=True,
-        is_vip=True
+        is_vip=False
     )
     db.add(default_mb)
     db.flush()
@@ -2684,6 +2684,69 @@ def reorder_mailbox_labels(payload: LabelReorderPayload, db: Session = Depends(g
     db.commit()
     return {"status": "success", "label_ids": payload.label_ids}
 
+
+class MailboxReorderPayload(BaseModel):
+    mailbox_ids: List[int]
+    label_id: Optional[int] = None
+    domain_id: Optional[int] = None
+
+
+@app.post("/api/mailboxes/reorder")
+@app.put("/api/mailboxes/reorder")
+def reorder_mailboxes(payload: MailboxReorderPayload, db: Session = Depends(get_db)):
+    ordered_ids: List[int] = []
+    seen = set()
+    for mid in payload.mailbox_ids:
+        if mid and mid > 0 and mid not in seen:
+            ordered_ids.append(mid)
+            seen.add(mid)
+
+    if payload.label_id is not None and payload.label_id > 0:
+        mappings = (
+            db.query(MailboxLabelMapping)
+            .filter(MailboxLabelMapping.label_id == payload.label_id)
+            .order_by(MailboxLabelMapping.sort_order.asc(), MailboxLabelMapping.id.asc())
+            .all()
+        )
+        map_by_mb = {m.mailbox_id: m for m in mappings}
+        rank = 1
+        for mid in ordered_ids:
+            row = map_by_mb.pop(mid, None)
+            if row is not None:
+                row.sort_order = rank
+                rank += 1
+        for row in mappings:
+            if row.mailbox_id in map_by_mb:
+                row.sort_order = rank
+                rank += 1
+    else:
+        q = db.query(Mailbox)
+        if payload.domain_id is not None and payload.domain_id > 0:
+            q = q.filter(Mailbox.domain_id == payload.domain_id)
+        elif payload.label_id == 0:
+            assigned_subq = db.query(MailboxLabelMapping.mailbox_id).distinct()
+            q = q.filter(Mailbox.id.notin_(assigned_subq))
+        scope_mbs = q.order_by(Mailbox.sort_order.asc(), Mailbox.id.asc()).all()
+        mb_by_id = {m.id: m for m in scope_mbs}
+        rank = 1
+        for mid in ordered_ids:
+            mb_obj = mb_by_id.pop(mid, None)
+            if mb_obj is not None:
+                mb_obj.sort_order = rank
+                rank += 1
+            else:
+                direct_mb = db.query(Mailbox).filter(Mailbox.id == mid).first()
+                if direct_mb is not None:
+                    direct_mb.sort_order = rank
+                    rank += 1
+        for mb_obj in scope_mbs:
+            if mb_obj.id in mb_by_id:
+                mb_obj.sort_order = rank
+                rank += 1
+
+    db.commit()
+    return {"status": "success", "mailbox_ids": ordered_ids}
+
 @app.patch("/api/mailbox-labels/{label_id}")
 def update_mailbox_label(label_id: int, payload: LabelUpdate, db: Session = Depends(get_db)):
     l = db.query(MailboxLabel).filter(MailboxLabel.id == label_id).first()
@@ -2795,11 +2858,31 @@ def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db:
         raise HTTPException(status_code=404, detail="Mailbox not found")
 
     if payload.label_ids is not None:
+        existing_rows = (
+            db.query(MailboxLabelMapping)
+            .filter(MailboxLabelMapping.mailbox_id == mb.id)
+            .all()
+        )
+        preserved_orders = {r.label_id: (r.sort_order or 0) for r in existing_rows}
         db.query(MailboxLabelMapping).filter(MailboxLabelMapping.mailbox_id == mb.id).delete()
+        seen_lids = set()
         for lid in payload.label_ids:
+            if lid in seen_lids:
+                continue
+            seen_lids.add(lid)
             lbl = db.query(MailboxLabel).filter(MailboxLabel.id == lid).first()
             if lbl:
-                db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lid))
+                if lid in preserved_orders and preserved_orders[lid] > 0:
+                    target_sort = preserved_orders[lid]
+                else:
+                    last_row = (
+                        db.query(MailboxLabelMapping)
+                        .filter(MailboxLabelMapping.label_id == lid)
+                        .order_by(MailboxLabelMapping.sort_order.desc(), MailboxLabelMapping.id.desc())
+                        .first()
+                    )
+                    target_sort = ((last_row.sort_order or 0) + 1) if last_row else 1
+                db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lid, sort_order=target_sort))
         db.commit()
 
     if payload.group_id is not None:
@@ -2820,7 +2903,7 @@ def get_user_settings(db: Session = Depends(get_db)):
     return {
         "sidebar_grouping_mode": user.sidebar_grouping_mode or "tags",
         "supported_modes": [
-            {"id": "tags", "name": "业务多标签矩阵", "desc": "一个邮箱可挂载多个标签，自由打标与未读/VIP智能动态透视"},
+            {"id": "tags", "name": "业务多标签矩阵", "desc": "一个邮箱可挂载多个标签，支持跨组归类与组内拖拽排序"},
             {"id": "domain_first", "name": "域名资产主干", "desc": "以主干域名为边界，管理资产归属与DNS配置"}
         ],
         "settings": user.settings
@@ -2858,7 +2941,8 @@ def get_grouped_mailboxes(
     user = db.query(User).first()
     selected_mode = mode or user.sidebar_grouping_mode or "tags"
 
-    mailboxes = db.query(Mailbox).all()
+    mailboxes = db.query(Mailbox).order_by(Mailbox.sort_order.asc(), Mailbox.id.asc()).all()
+    mb_by_id = {m.id: m for m in mailboxes}
 
     unread_map = {}
     for mb in mailboxes:
@@ -2886,6 +2970,7 @@ def get_grouped_mailboxes(
             "role": mb.role,
             "is_default": mb.is_default,
             "is_vip": mb.is_vip,
+            "sort_order": mb.sort_order or 0,
             "is_external": bool(mb.is_external),
             "provider": mb.provider or "local",
             "imap_host": mb.imap_host or "",
@@ -2900,7 +2985,6 @@ def get_grouped_mailboxes(
 
     if selected_mode == "tags":
         unread_mbs = [serialize_mb(m) for m in mailboxes if unread_map.get(m.id, 0) > 0]
-        vip_mbs = [serialize_mb(m) for m in mailboxes if m.is_vip]
 
         smart_filters = [
             {
@@ -2911,25 +2995,28 @@ def get_grouped_mailboxes(
                 "total_mailboxes": len(unread_mbs),
                 "unread_count": sum(m["unread_count"] for m in unread_mbs),
                 "mailboxes": unread_mbs
-            },
-            {
-                "key": "vip",
-                "name": "重点邮箱",
-                "color": "#f59e0b",
-                "icon": "Star",
-                "total_mailboxes": len(vip_mbs),
-                "unread_count": sum(m["unread_count"] for m in vip_mbs),
-                "mailboxes": vip_mbs
             }
         ]
 
         labels = db.query(MailboxLabel).order_by(MailboxLabel.sort_order.asc(), MailboxLabel.id.asc()).all()
+        all_mappings = (
+            db.query(MailboxLabelMapping)
+            .order_by(MailboxLabelMapping.sort_order.asc(), MailboxLabelMapping.id.asc())
+            .all()
+        )
+        mbs_by_label: Dict[int, List[Mailbox]] = {}
+        for mp in all_mappings:
+            mb_obj = mb_by_id.get(mp.mailbox_id)
+            if mb_obj is not None:
+                mbs_by_label.setdefault(mp.label_id, []).append(mb_obj)
+
         result_groups = []
         tagged_mb_ids = set()
 
         for lbl in labels:
-            lbl_mbs = [serialize_mb(m) for m in lbl.mailboxes]
-            tagged_mb_ids.update(m.id for m in lbl.mailboxes)
+            ordered_lbl_mbs = mbs_by_label.get(lbl.id, [])
+            lbl_mbs = [serialize_mb(m) for m in ordered_lbl_mbs]
+            tagged_mb_ids.update(m.id for m in ordered_lbl_mbs)
             lbl_unread = sum(m["unread_count"] for m in lbl_mbs)
             result_groups.append({
                 "group_id": lbl.id,
@@ -2970,7 +3057,8 @@ def get_grouped_mailboxes(
         domains = db.query(Domain).order_by(Domain.id.asc()).all()
         result_groups = []
         for d in domains:
-            d_mbs = [serialize_mb(m) for m in d.mailboxes]
+            sorted_d_mbs = sorted(d.mailboxes, key=lambda item: (item.sort_order or 0, item.id))
+            d_mbs = [serialize_mb(m) for m in sorted_d_mbs]
             d_unread = sum(m["unread_count"] for m in d_mbs)
             result_groups.append({
                 "group_id": f"domain_{d.id}",
@@ -2992,8 +3080,9 @@ def get_grouped_mailboxes(
         result_groups = []
         assigned_mb_ids = set()
         for g in groups:
-            group_mbs = [serialize_mb(m) for m in g.mailboxes]
-            assigned_mb_ids.update(m.id for m in g.mailboxes)
+            sorted_g_mbs = sorted(g.mailboxes, key=lambda item: (item.sort_order or 0, item.id))
+            group_mbs = [serialize_mb(m) for m in sorted_g_mbs]
+            assigned_mb_ids.update(m.id for m in sorted_g_mbs)
             group_unread = sum(m["unread_count"] for m in group_mbs)
             result_groups.append({
                 "group_id": f"group_{g.id}",

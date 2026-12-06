@@ -35,7 +35,7 @@ const newMailboxPrefix = ref('')
 const newMailboxNote = ref('')
 
 const editingMailbox = ref(null)
-const editForm = ref({ label_ids: [], is_vip: false })
+const editForm = ref({ label_ids: [] })
 
 // Drag & Drop State
 const dragMode = ref(null) // 'group' | 'mailbox' | null
@@ -43,6 +43,10 @@ const draggingGroupId = ref(null)
 const groupDropTargetId = ref(null)
 const groupDropPosition = ref(null) // 'before' | 'after' | null
 const dragOverGroupId = ref(null)
+const draggingMailboxId = ref(null)
+const draggingSourceGroupId = ref(null)
+const mailboxDropTargetKey = ref(null)
+const mailboxDropPosition = ref(null) // 'before' | 'after' | null
 const pendingDropAction = ref(null)
 let currentDragPayload = null
 
@@ -256,6 +260,10 @@ const resetDragState = () => {
   groupDropTargetId.value = null
   groupDropPosition.value = null
   dragOverGroupId.value = null
+  draggingMailboxId.value = null
+  draggingSourceGroupId.value = null
+  mailboxDropTargetKey.value = null
+  mailboxDropPosition.value = null
   currentDragPayload = null
 }
 
@@ -282,14 +290,74 @@ const handleMailboxDragStart = (evt, mb, grp) => {
     return
   }
   evt.stopPropagation()
+  const sourceLabelId = grp.label_id !== undefined ? grp.label_id : null
   dragMode.value = 'mailbox'
-  currentDragPayload = { mailbox: mb, sourceLabelId: grp.label_id || null }
+  draggingMailboxId.value = mb.id
+  draggingSourceGroupId.value = grp.group_id
+  currentDragPayload = { mailbox: mb, sourceGroupId: grp.group_id, sourceLabelId }
   evt.dataTransfer.setData('text/plain', JSON.stringify({
     type: 'mailbox',
     mailboxId: mb.id,
-    sourceLabelId: grp.label_id || null
+    sourceGroupId: grp.group_id,
+    sourceLabelId
   }))
   evt.dataTransfer.effectAllowed = 'copyMove'
+}
+
+const handleMailboxDragOver = (evt, mb, grp) => {
+  if (dragMode.value !== 'mailbox') return
+  if (draggingSourceGroupId.value === grp.group_id) {
+    evt.preventDefault()
+    evt.stopPropagation()
+    dragOverGroupId.value = null
+    if (mb.id === draggingMailboxId.value) {
+      mailboxDropTargetKey.value = null
+      mailboxDropPosition.value = null
+      return
+    }
+    const rect = evt.currentTarget.getBoundingClientRect()
+    mailboxDropTargetKey.value = `${grp.group_id}_${mb.id}`
+    mailboxDropPosition.value = evt.clientY < (rect.top + rect.height / 2) ? 'before' : 'after'
+    evt.dataTransfer.dropEffect = 'move'
+  } else {
+    mailboxDropTargetKey.value = null
+    mailboxDropPosition.value = null
+  }
+}
+
+const handleMailboxDragLeave = (evt, mb, grp) => {
+  if (evt.currentTarget.contains(evt.relatedTarget)) return
+  const key = `${grp.group_id}_${mb.id}`
+  if (mailboxDropTargetKey.value === key) {
+    mailboxDropTargetKey.value = null
+    mailboxDropPosition.value = null
+  }
+}
+
+const handleMailboxDrop = async (evt, targetMb, grp) => {
+  if (dragMode.value !== 'mailbox' || draggingSourceGroupId.value !== grp.group_id) return
+  evt.preventDefault()
+  evt.stopPropagation()
+  const sourceMbId = draggingMailboxId.value
+  const pos = mailboxDropPosition.value || 'after'
+  resetDragState()
+  if (!sourceMbId || sourceMbId === targetMb.id) return
+
+  const ids = (grp.mailboxes || []).map(m => m.id)
+  const fromIdx = ids.indexOf(sourceMbId)
+  if (fromIdx === -1) return
+  ids.splice(fromIdx, 1)
+  const toIdx = ids.indexOf(targetMb.id)
+  if (toIdx === -1) return
+  const insertIdx = pos === 'before' ? toIdx : toIdx + 1
+  ids.splice(insertIdx, 0, sourceMbId)
+
+  await store.reorderGroupMailboxes({
+    groupId: grp.group_id,
+    labelId: grp.label_id !== undefined ? grp.label_id : null,
+    domainId: grp.domain_id ?? null,
+    mailboxIds: ids
+  })
 }
 
 const handleGroupDragOver = (evt, grp) => {
@@ -305,7 +373,9 @@ const handleGroupDragOver = (evt, grp) => {
     groupDropTargetId.value = grp.group_id
     groupDropPosition.value = evt.clientY < thresholdY ? 'before' : 'after'
   } else if (dragMode.value === 'mailbox') {
-    if (store.groupingMode === 'tags' && grp.label_id !== undefined) {
+    if (draggingSourceGroupId.value === grp.group_id) {
+      dragOverGroupId.value = null
+    } else if (store.groupingMode === 'tags' && grp.label_id !== undefined) {
       dragOverGroupId.value = grp.group_id
     }
   }
@@ -352,7 +422,11 @@ const handleDrop = async (evt, grp) => {
         if (parsed.type === 'mailbox' || parsed.mailboxId) {
           const mb = store.allMailboxes.find(m => m.id === parsed.mailboxId)
           if (mb) {
-            currentDragPayload = { mailbox: mb, sourceLabelId: parsed.sourceLabelId }
+            currentDragPayload = {
+              mailbox: mb,
+              sourceGroupId: parsed.sourceGroupId ?? null,
+              sourceLabelId: parsed.sourceLabelId !== undefined ? parsed.sourceLabelId : null
+            }
           }
         }
       }
@@ -360,13 +434,30 @@ const handleDrop = async (evt, grp) => {
   }
   const payload = currentDragPayload
   resetDragState()
-  if (!payload || store.groupingMode !== 'tags' || grp.label_id === undefined) return
-  if (payload.sourceLabelId !== grp.label_id) {
-    pendingDropAction.value = {
-      mailbox: payload.mailbox,
-      sourceLabelId: payload.sourceLabelId,
-      targetGroup: grp
+  if (!payload) return
+  if (
+    payload.sourceGroupId === grp.group_id ||
+    (payload.sourceLabelId !== null && grp.label_id !== undefined && payload.sourceLabelId === grp.label_id)
+  ) {
+    const ids = (grp.mailboxes || []).map(m => m.id)
+    const fromIdx = ids.indexOf(payload.mailbox.id)
+    if (fromIdx > 0) {
+      ids.splice(fromIdx, 1)
+      ids.unshift(payload.mailbox.id)
+      await store.reorderGroupMailboxes({
+        groupId: grp.group_id,
+        labelId: grp.label_id !== undefined ? grp.label_id : null,
+        domainId: grp.domain_id ?? null,
+        mailboxIds: ids
+      })
     }
+    return
+  }
+  if (store.groupingMode !== 'tags' || grp.label_id === undefined) return
+  pendingDropAction.value = {
+    mailbox: payload.mailbox,
+    sourceLabelId: payload.sourceLabelId,
+    targetGroup: grp
   }
 }
 
@@ -397,8 +488,7 @@ const openMailboxSettings = (mb) => {
   editingMailbox.value = mb
   const ids = mb.label_ids || (mb.labels ? mb.labels.map(l => l.id) : [])
   editForm.value = {
-    label_ids: [...ids],
-    is_vip: Boolean(mb.is_vip)
+    label_ids: [...ids]
   }
 }
 
@@ -415,10 +505,9 @@ const saveMailboxSettings = async () => {
   if (editingMailbox.value) {
     try {
       await store.updateMailboxMetadata(editingMailbox.value.id, {
-        label_ids: editForm.value.label_ids,
-        is_vip: editForm.value.is_vip
+        label_ids: editForm.value.label_ids
       })
-      store.notify('邮箱偏好设置已保存', 'success')
+      store.notify('邮箱设置已保存', 'success')
       editingMailbox.value = null
     } catch {}
   }
@@ -680,16 +769,24 @@ const saveMailboxSettings = async () => {
                 :draggable="canDragDesktop()"
                 @mousedown="markRowPointerTarget($event)"
                 @dragstart="handleMailboxDragStart($event, mb, grp)"
+                @dragover="handleMailboxDragOver($event, mb, grp)"
+                @dragleave="handleMailboxDragLeave($event, mb, grp)"
+                @drop="handleMailboxDrop($event, mb, grp)"
                 @dragend="resetDragState"
                 @click.stop="handleSelectMailbox(mb)"
                 :class="[
-                  'h-[28px] px-2 rounded-[7px] flex items-center justify-between text-[12px] cursor-pointer transition-colors group/mb',
+                  'relative h-[28px] px-2 rounded-[7px] flex items-center justify-between text-[12px] cursor-pointer transition-colors group/mb',
                   store.selectedMailboxId === mb.id
                     ? 'bg-[var(--selection-bg)] text-[var(--selection-text)] font-medium shadow-[0_1px_2px_rgba(0,122,255,0.2)]'
-                    : 'text-[var(--label-primary)] hover:bg-[var(--fill-hover)]'
+                    : 'text-[var(--label-primary)] hover:bg-[var(--fill-hover)]',
+                  draggingMailboxId === mb.id && draggingSourceGroupId === grp.group_id ? 'opacity-40' : ''
                 ]"
                 :title="mb.address"
               >
+                <div
+                  v-if="dragMode === 'mailbox' && mailboxDropTargetKey === `${grp.group_id}_${mb.id}` && mailboxDropPosition === 'before'"
+                  class="absolute top-0 left-1 right-1 h-[2px] bg-[var(--apple-blue)] rounded-full z-20 pointer-events-none"
+                />
                 <div class="flex items-center min-w-0">
                   <span
                     :class="[
@@ -717,18 +814,6 @@ const saveMailboxSettings = async () => {
                     :title="mb.sync_status"
                   >
                     异常
-                  </span>
-
-                  <span
-                    v-if="mb.is_vip"
-                    :class="[
-                      'text-[9.5px] font-mono px-1 rounded border lg:group-hover/mb:hidden',
-                      store.selectedMailboxId === mb.id
-                        ? 'border-white/35 text-white'
-                        : 'border-[var(--separator)] text-[var(--label-secondary)]'
-                    ]"
-                  >
-                    VIP
                   </span>
                   <button
                     v-if="mb.is_external"
@@ -763,7 +848,7 @@ const saveMailboxSettings = async () => {
                       'p-0.5 rounded opacity-0 group-hover/mb:opacity-100 mac-touch-show transition',
                       store.selectedMailboxId === mb.id ? 'text-white/85 hover:text-white' : 'text-[var(--label-secondary)] hover:text-[var(--label-primary)]'
                     ]"
-                    title="多分组与 VIP 设置"
+                    title="所属分组设置"
                   >
                     <SlidersHorizontal class="w-2.5 h-2.5" />
                   </button>
@@ -791,6 +876,10 @@ const saveMailboxSettings = async () => {
                     {{ mb.unread_count }}
                   </span>
                 </div>
+                <div
+                  v-if="dragMode === 'mailbox' && mailboxDropTargetKey === `${grp.group_id}_${mb.id}` && mailboxDropPosition === 'after'"
+                  class="absolute bottom-0 left-1 right-1 h-[2px] bg-[var(--apple-blue)] rounded-full z-20 pointer-events-none"
+                />
               </div>
             </div>
 
@@ -1002,11 +1091,15 @@ const saveMailboxSettings = async () => {
               <button
                 type="button"
                 @click="executeDropAction('move')"
-                class="mac-btn-secondary h-[30px] px-3.5 rounded-[8px] text-[12.5px] font-medium text-[var(--apple-blue)]"
+                :class="[
+                  pendingDropAction.targetGroup.label_id === 0 ? 'mac-btn-blue' : 'mac-btn-secondary text-[var(--apple-blue)]',
+                  'h-[30px] px-3.5 rounded-[8px] text-[12.5px] font-medium'
+                ]"
               >
                 移动至此组
               </button>
               <button
+                v-if="pendingDropAction.targetGroup.label_id !== 0"
                 type="button"
                 @click="executeDropAction('copy')"
                 class="mac-btn-blue h-[30px] px-3.5 rounded-[8px] text-[12.5px] font-medium"
@@ -1018,7 +1111,7 @@ const saveMailboxSettings = async () => {
         </div>
       </Transition>
 
-      <!-- Sheet 4: Mailbox Multi-Group & VIP Settings -->
+      <!-- Sheet 4: Mailbox Group Settings -->
       <Transition name="mac-sheet-fade">
         <div
           v-if="editingMailbox"
@@ -1028,7 +1121,7 @@ const saveMailboxSettings = async () => {
           <div class="mac-sheet rounded-[16px] w-full max-w-[360px] p-5 space-y-4">
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <h3 class="text-[13.5px] font-semibold text-[var(--label-primary)]">邮箱分组与 VIP</h3>
+                <h3 class="text-[13.5px] font-semibold text-[var(--label-primary)]">所属分组设置</h3>
                 <p class="text-[11.5px] font-mono text-[var(--label-secondary)] truncate">
                   {{ editingMailbox.address }}
                 </p>
@@ -1042,63 +1135,34 @@ const saveMailboxSettings = async () => {
               </button>
             </div>
 
-            <div class="space-y-3.5">
-              <div>
-                <div class="flex items-center justify-between mb-2">
-                  <span class="text-[12px] font-medium text-[var(--label-secondary)]">所属分组（可多选）</span>
-                  <button
-                    type="button"
-                    @click="openNewLabelModal(true)"
-                    class="text-[12px] text-[var(--apple-blue)] hover:opacity-80 flex items-center gap-0.5 font-medium transition"
-                  >
-                    <Plus class="w-3.5 h-3.5" />
-                    <span>新建分组</span>
-                  </button>
-                </div>
-
-                <div class="flex flex-wrap gap-1.5">
-                  <button
-                    v-for="lbl in availableLabels"
-                    :key="lbl.id"
-                    type="button"
-                    @click="toggleEditLabel(lbl.id)"
-                    :class="[
-                      'px-2.5 py-1 rounded-[8px] text-[12px] flex items-center gap-1.5 transition border',
-                      editForm.label_ids.includes(lbl.id)
-                        ? 'bg-[var(--fill-active-subtle)] border-[var(--apple-blue)] text-[var(--apple-blue)] font-medium'
-                        : 'bg-[var(--fill-quaternary)] border-[var(--separator)] text-[var(--label-primary)] hover:bg-[var(--fill-hover)]'
-                    ]"
-                  >
-                    <span>{{ lbl.name }}</span>
-                    <Check v-if="editForm.label_ids.includes(lbl.id)" class="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-
-              <!-- Authentic macOS/iOS Switch Row for VIP -->
-              <div
-                @click="editForm.is_vip = !editForm.is_vip"
-                class="flex items-center justify-between px-3.5 py-2.5 rounded-[10px] bg-[var(--fill-quaternary)] border border-[var(--separator)] cursor-pointer"
-              >
-                <span class="text-[13px] text-[var(--label-primary)] font-medium">
-                  设为 VIP 重点邮箱
-                </span>
-
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[12px] font-medium text-[var(--label-secondary)]">所属分组（可多选）</span>
                 <button
                   type="button"
-                  role="switch"
-                  :aria-checked="editForm.is_vip"
+                  @click="openNewLabelModal(true)"
+                  class="text-[12px] text-[var(--apple-blue)] hover:opacity-80 flex items-center gap-0.5 font-medium transition"
+                >
+                  <Plus class="w-3.5 h-3.5" />
+                  <span>新建分组</span>
+                </button>
+              </div>
+
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="lbl in availableLabels"
+                  :key="lbl.id"
+                  type="button"
+                  @click="toggleEditLabel(lbl.id)"
                   :class="[
-                    'w-[38px] h-[22px] rounded-full p-[2px] transition-colors duration-200 flex items-center',
-                    editForm.is_vip ? 'bg-[#34C759]' : 'bg-[var(--fill-secondary)]'
+                    'px-2.5 py-1 rounded-[8px] text-[12px] flex items-center gap-1.5 transition border',
+                    editForm.label_ids.includes(lbl.id)
+                      ? 'bg-[var(--fill-active-subtle)] border-[var(--apple-blue)] text-[var(--apple-blue)] font-medium'
+                      : 'bg-[var(--fill-quaternary)] border-[var(--separator)] text-[var(--label-primary)] hover:bg-[var(--fill-hover)]'
                   ]"
                 >
-                  <span
-                    :class="[
-                      'w-[18px] h-[18px] rounded-full bg-white shadow transition-transform duration-200',
-                      editForm.is_vip ? 'translate-x-[16px]' : 'translate-x-0'
-                    ]"
-                  />
+                  <span>{{ lbl.name }}</span>
+                  <Check v-if="editForm.label_ids.includes(lbl.id)" class="w-3 h-3" />
                 </button>
               </div>
             </div>

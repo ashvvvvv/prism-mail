@@ -215,12 +215,6 @@ const handleEnter = () => {
               <span :class="[item.type === 'mailbox' ? 'font-mono text-[12px]' : '', 'truncate']">
                 {{ item.label }}
               </span>
-              <span
-                v-if="item.vip"
-                class="text-[9.5px] font-mono px-1 rounded border border-[var(--border-hairline)] text-[var(--text-muted)] flex-shrink-0"
-              >
-                VIP
-              </span>
               <span v-if="item.sub" class="text-[11px] text-[var(--text-muted)] truncate">
                 {{ item.sub }}
               </span>

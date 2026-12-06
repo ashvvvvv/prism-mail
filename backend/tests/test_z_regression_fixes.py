@@ -1253,3 +1253,64 @@ def test_outbound_mail_includes_rfc5322_date_msgid_and_display_name():
             assert part["Content-Transfer-Encoding"] == "quoted-printable"
 
 
+def test_mailbox_reorder_within_label_and_unassigned():
+    client = _admin_client()
+    lbl_res = client.post(
+        "/api/mailbox-labels",
+        headers=fixtures.CSRF_HEADERS,
+        json={"name": "排序测试组", "description": ""},
+    )
+    assert lbl_res.status_code == 200
+    lbl_id = lbl_res.json()["id"]
+
+    with database.SessionLocal() as db:
+        dom = db.query(database.Domain).filter_by(name="policytest.org").first()
+        created_ids = []
+        for pfx in ("ord1", "ord2", "ord3"):
+            mb = db.query(database.Mailbox).filter_by(address=f"{pfx}@policytest.org").first()
+            if not mb:
+                mb = database.Mailbox(
+                    domain_id=dom.id,
+                    prefix=pfx,
+                    address=f"{pfx}@policytest.org",
+                    name=pfx,
+                )
+                db.add(mb)
+                db.flush()
+            created_ids.append(mb.id)
+        db.commit()
+
+    try:
+        # 1. Unassigned reorder (label_id = 0)
+        for mid in created_ids:
+            client.patch(f"/api/mailboxes/{mid}/metadata", headers=fixtures.CSRF_HEADERS, json={"label_ids": []})
+        rev_ids = list(reversed(created_ids))
+        r_unassigned = client.post(
+            "/api/mailboxes/reorder",
+            headers=fixtures.CSRF_HEADERS,
+            json={"label_id": 0, "mailbox_ids": rev_ids},
+        )
+        assert r_unassigned.status_code == 200
+        grouped_u = client.get("/api/mailboxes/grouped?mode=tags").json()["groups"]
+        u_grp = next(g for g in grouped_u if g["label_id"] == 0)
+        u_subset = [m["id"] for m in u_grp["mailboxes"] if m["id"] in created_ids]
+        assert u_subset == rev_ids
+
+        # 2. Named label reorder (label_id > 0)
+        for mid in created_ids:
+            client.patch(f"/api/mailboxes/{mid}/metadata", headers=fixtures.CSRF_HEADERS, json={"label_ids": [lbl_id]})
+        custom_order = [created_ids[1], created_ids[2], created_ids[0]]
+        r_lbl = client.post(
+            "/api/mailboxes/reorder",
+            headers=fixtures.CSRF_HEADERS,
+            json={"label_id": lbl_id, "mailbox_ids": custom_order},
+        )
+        assert r_lbl.status_code == 200
+        grouped_l = client.get("/api/mailboxes/grouped?mode=tags").json()["groups"]
+        l_grp = next(g for g in grouped_l if g["label_id"] == lbl_id)
+        assert [m["id"] for m in l_grp["mailboxes"]] == custom_order
+    finally:
+        client.delete(f"/api/mailbox-labels/{lbl_id}", headers=fixtures.CSRF_HEADERS)
+
+
+

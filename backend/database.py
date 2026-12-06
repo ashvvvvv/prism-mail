@@ -190,6 +190,7 @@ class MailboxLabelMapping(Base):
     id = Column(Integer, primary_key=True, index=True)
     mailbox_id = Column(Integer, ForeignKey("mailboxes.id", ondelete="CASCADE"), nullable=False, index=True)
     label_id = Column(Integer, ForeignKey("mailbox_labels.id", ondelete="CASCADE"), nullable=False, index=True)
+    sort_order = Column(Integer, default=0)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
 class Mailbox(Base):
@@ -204,7 +205,8 @@ class Mailbox(Base):
     address = Column(String(150), unique=True, index=True, nullable=False) # e.g. "admin@example.com"
     name = Column(String(100), nullable=False) # 备注名称
     is_default = Column(Boolean, default=False)
-    is_vip = Column(Boolean, default=False) # 重点关注 / VIP
+    is_vip = Column(Boolean, default=False)
+    sort_order = Column(Integer, default=0)
     unread_count = Column(Integer, default=0)
     is_external = Column(Boolean, default=False) # True 表示外部第三方 IMAP/SMTP 邮箱 (Gmail/QQ/163等)
     provider = Column(String(50), default="local") # local | gmail | qq | 163 | 126 | outlook | icloud | custom
@@ -321,6 +323,8 @@ _COLUMN_MIGRATIONS = [
     ("mailboxes", "group_id", "ALTER TABLE mailboxes ADD COLUMN group_id INTEGER REFERENCES mailbox_groups(id)"),
     ("mailboxes", "role", "ALTER TABLE mailboxes ADD COLUMN role VARCHAR(30) DEFAULT 'personal'"),
     ("mailboxes", "is_vip", "ALTER TABLE mailboxes ADD COLUMN is_vip BOOLEAN DEFAULT 0"),
+    ("mailboxes", "sort_order", "ALTER TABLE mailboxes ADD COLUMN sort_order INTEGER DEFAULT 0"),
+    ("mailbox_label_mappings", "sort_order", "ALTER TABLE mailbox_label_mappings ADD COLUMN sort_order INTEGER DEFAULT 0"),
     ("domains", "is_external", "ALTER TABLE domains ADD COLUMN is_external BOOLEAN DEFAULT 0"),
     ("mailboxes", "is_external", "ALTER TABLE mailboxes ADD COLUMN is_external BOOLEAN DEFAULT 0"),
     ("mailboxes", "provider", "ALTER TABLE mailboxes ADD COLUMN provider VARCHAR(50) DEFAULT 'local'"),

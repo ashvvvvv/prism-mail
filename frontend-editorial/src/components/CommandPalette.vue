@@ -255,12 +255,6 @@ const handleEnter = () => {
 
             <div class="flex items-center gap-2 flex-shrink-0 ml-2">
               <span
-                v-if="item.vip"
-                class="px-1.5 py-[1px] border border-[var(--rule-medium)] text-[10px] font-mono text-[var(--ink-muted)]"
-              >
-                重点
-              </span>
-              <span
                 v-if="item.unread"
                 class="px-1.5 py-[1px] border border-[var(--accent-vermilion-border)] bg-[var(--accent-vermilion-soft)] text-[10.5px] font-mono tabular-nums text-[var(--accent-vermilion)]"
               >
