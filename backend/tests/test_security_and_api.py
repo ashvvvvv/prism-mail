@@ -18,12 +18,15 @@ _DATA_DIR = os.path.join(_TMP_ROOT, "data")
 _VMAIL_DIR = os.path.join(_TMP_ROOT, "vmail")
 _CACHE_DIR = os.path.join(_TMP_ROOT, "attachments_cache")
 _POSTFIX_VMAILBOX = os.path.join(_TMP_ROOT, "vmailbox")
+_POSTFIX_VIRTUAL = os.path.join(_TMP_ROOT, "virtual")
 _DOVECOT_USERS = os.path.join(_TMP_ROOT, "dovecot_users")
 
 os.makedirs(_DATA_DIR, exist_ok=True)
 os.makedirs(_VMAIL_DIR, exist_ok=True)
 os.makedirs(_CACHE_DIR, exist_ok=True)
 with open(_POSTFIX_VMAILBOX, "w", encoding="utf-8") as _f:
+    _f.write("")
+with open(_POSTFIX_VIRTUAL, "w", encoding="utf-8") as _f:
     _f.write("")
 with open(_DOVECOT_USERS, "w", encoding="utf-8") as _f:
     _f.write("legacy@example.com:{PLAIN}PrismMail2026:5000:5000::/var/vmail/example.com/legacy::\n")
@@ -33,6 +36,7 @@ os.environ["PRISM_DATA_DIR"] = _DATA_DIR
 os.environ["PRISM_DATABASE_URL"] = f"sqlite:///{os.path.join(_DATA_DIR, 'test_mail.db')}"
 os.environ["PRISM_VMAIL_DIR"] = _VMAIL_DIR
 os.environ["PRISM_POSTFIX_VMAILBOX"] = _POSTFIX_VMAILBOX
+os.environ["PRISM_POSTFIX_VIRTUAL"] = _POSTFIX_VIRTUAL
 os.environ["PRISM_DOVECOT_USERS"] = _DOVECOT_USERS
 os.environ["PRISM_ATTACHMENT_CACHE_DIR"] = _CACHE_DIR
 os.environ["PRISM_INIT_PASSWORD"] = _INIT_PASSWORD

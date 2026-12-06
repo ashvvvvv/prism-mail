@@ -1313,4 +1313,48 @@ def test_mailbox_reorder_within_label_and_unassigned():
         client.delete(f"/api/mailbox-labels/{lbl_id}", headers=fixtures.CSRF_HEADERS)
 
 
+def test_domain_lifecycle_provisions_and_cleans_rfc_standard_aliases():
+    client = _admin_client()
+    dom_res = client.post(
+        "/api/domains",
+        headers=fixtures.CSRF_HEADERS,
+        json={"name": "aliascheck.org", "description": "Alias lifecycle"},
+    )
+    assert dom_res.status_code == 200, dom_res.text
+    dom_id = dom_res.json()["domain_id"]
+
+    try:
+        with open(fixtures._POSTFIX_VIRTUAL, "r", encoding="utf-8") as vf:
+            virt_txt = vf.read()
+        assert "postmaster@aliascheck.org admin@aliascheck.org" in virt_txt
+        assert "abuse@aliascheck.org admin@aliascheck.org" in virt_txt
+        assert "root@aliascheck.org admin@aliascheck.org" in virt_txt
+
+        # Creating a dedicated postmaster@ mailbox removes the forwarding alias so its own Maildir receives mail
+        pm_res = client.post(
+            f"/api/domains/{dom_id}/mailboxes",
+            headers=fixtures.CSRF_HEADERS,
+            json={"prefix": "postmaster", "name": "Postmaster"},
+        )
+        assert pm_res.status_code == 200, pm_res.text
+        pm_id = pm_res.json()["id"]
+        with open(fixtures._POSTFIX_VIRTUAL, "r", encoding="utf-8") as vf:
+            virt_mid = vf.read()
+        assert "postmaster@aliascheck.org admin@aliascheck.org" not in virt_mid
+        assert "abuse@aliascheck.org admin@aliascheck.org" in virt_mid
+
+        # Deleting dedicated postmaster@ restores forwarding alias -> admin@aliascheck.org
+        assert client.delete(f"/api/mailboxes/{pm_id}", headers=fixtures.CSRF_HEADERS).status_code == 200
+        with open(fixtures._POSTFIX_VIRTUAL, "r", encoding="utf-8") as vf:
+            virt_restored = vf.read()
+        assert "postmaster@aliascheck.org admin@aliascheck.org" in virt_restored
+    finally:
+        assert client.delete(f"/api/domains/{dom_id}", headers=fixtures.CSRF_HEADERS).status_code == 200
+
+    with open(fixtures._POSTFIX_VIRTUAL, "r", encoding="utf-8") as vf:
+        virt_after = vf.read()
+    assert "aliascheck.org" not in virt_after
+
+
+
 

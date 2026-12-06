@@ -59,7 +59,7 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 ## 功能特性
 
 ### 邮局与收发管理
-- **多域名与虚拟邮箱编排**：支持添加多个自有域名，自动生成 `MX`、`SPF`、`DKIM`、`DMARC` 解析记录；创建或删除邮箱时同步更新 SQLite、Maildir 目录、Postfix `vmailbox` 与 Dovecot `users` 映射，底层失败时自动回滚。
+- **多域名与虚拟邮箱编排**：支持添加多个自有域名，自动生成 `MX`、`SPF`、`DKIM`、`DMARC` 解析记录；开通新域名时自动配置 `postmaster@`、`abuse@`、`root@` 转发至 `admin@` 标准虚拟别名，创建或删除邮箱时同步更新 SQLite、Maildir 目录、Postfix `vmailbox` / `virtual` 与 Dovecot `users` 映射，底层失败时自动回滚。
 - **第三方 IMAP / SMTP 桥接**：内置常见邮箱服务商主机与端口预设，支持连接测试、手动触发同步与直接作为发件人发信。
 - **双通道外部同步策略**：同步外部 IMAP 邮箱时采用「最新缺失 UID 优先拉取 + 独立游标回填历史邮件」策略，避免存量邮件较多时阻塞新收信件。
 - **多标签分组矩阵**：单个邮箱可关联多个业务分组标签，支持桌面端分组拖拽排序、跨组移动或共存、VIP 标记以及按分组/域名双视图切换。
@@ -141,7 +141,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 ### 2. Linux 生产环境部署
 
 1. 将仓库部署至 `/opt/prism-mail`，按上述步骤构建前端并安装 `backend/.venv` 依赖。
-2. 参考根目录 [.env.example](./.env.example) 配置环境变量，确保运行用户对 `/var/vmail`、`/etc/postfix/vmailbox` 与 `/etc/dovecot/users` 具备读写权限。
+2. 参考根目录 [.env.example](./.env.example) 配置环境变量，确保运行用户对 `/var/vmail`、`/etc/postfix/vmailbox`、`/etc/postfix/virtual` 与 `/etc/dovecot/users` 具备读写权限。
 3. 配置 `systemd` 服务单元管理 `uvicorn main:app --host 127.0.0.1 --port 8000`。
 4. 使用 Caddy 或 Nginx 配置 HTTPS 反向代理至 `127.0.0.1:8000`，并在 `PRISM_TRUSTED_PROXIES` 中填入反代地址。
 5. **出站送达率建议（Postfix + Rspamd）**：配置公网 IP 反向解析（PTR/rDNS）与 `myhostname` 一致，启用 Rspamd DKIM 签名（`sign_local = true`），并在 Postfix 中开启出站证书校验与本机环回 `Received` 头清理：
@@ -166,6 +166,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 | `PRISM_MASTER_KEY` | 自动生成并持久化 | 加密外部邮箱凭据的主密钥种子 |
 | `PRISM_VMAIL_DIR` | `/var/vmail` | 本地虚拟邮箱 Maildir 根目录 |
 | `PRISM_POSTFIX_VMAILBOX` | `/etc/postfix/vmailbox` | Postfix 虚拟邮箱表文件路径 |
+| `PRISM_POSTFIX_VIRTUAL` | `/etc/postfix/virtual` | Postfix 虚拟别名表文件路径（自动维护 `postmaster@` / `abuse@` 转发） |
 | `PRISM_DOVECOT_USERS` | `/etc/dovecot/users` | Dovecot 用户文件路径 |
 | `PRISM_TRUSTED_PROXIES` | `127.0.0.1,::1` | 受信任反向代理 IP 列表（逗号分隔） |
 | `PRISM_ALLOWED_MAIL_PORTS` | `143,993,465,587,2525` | 允许连接的外部 IMAP/SMTP 端口列表 |

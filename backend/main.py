@@ -45,7 +45,9 @@ from auth_portal import register_auth_middleware_and_routes, get_active_ui_prefs
 
 VMAIL_DIR = os.environ.get("PRISM_VMAIL_DIR", "/var/vmail")
 POSTFIX_VMAILBOX = os.environ.get("PRISM_POSTFIX_VMAILBOX", "/etc/postfix/vmailbox")
+POSTFIX_VIRTUAL = os.environ.get("PRISM_POSTFIX_VIRTUAL", "/etc/postfix/virtual")
 DOVECOT_USERS = os.environ.get("PRISM_DOVECOT_USERS", "/etc/dovecot/users")
+STANDARD_DOMAIN_ALIASES = ("postmaster", "abuse", "root")
 ATTACHMENT_CACHE_DIR = os.environ.get(
     "PRISM_ATTACHMENT_CACHE_DIR",
     os.path.join(DATA_DIR, "attachments_cache"),
@@ -713,8 +715,53 @@ class SystemProvisioningError(RuntimeError):
     """Raised when Maildir / Postfix / Dovecot provisioning or archival fails."""
 
 
+def _sync_postfix_virtual_file(new_content: str) -> bool:
+    _atomic_write_text(POSTFIX_VIRTUAL, new_content, mode=0o644)
+    if shutil.which("postmap"):
+        subprocess.run(["postmap", POSTFIX_VIRTUAL], check=True)
+    if shutil.which("postconf"):
+        cur_maps = subprocess.check_output(["postconf", "-h", "virtual_alias_maps"], text=True).strip()
+        if not cur_maps:
+            subprocess.run(["postconf", "-e", f"virtual_alias_maps = hash:{POSTFIX_VIRTUAL}"], check=True)
+    return True
+
+
+def _ensure_domain_standard_aliases_locked(domain_name: str) -> bool:
+    """Ensure postmaster@, abuse@, and root@ forward to admin@<domain> unless already defined."""
+    virtual_parent = os.path.dirname(POSTFIX_VIRTUAL) or "."
+    if not (os.path.exists(POSTFIX_VIRTUAL) or (shutil.which("postconf") and os.path.isdir(virtual_parent))):
+        return False
+
+    virt_content = ""
+    if os.path.exists(POSTFIX_VIRTUAL):
+        with open(POSTFIX_VIRTUAL, "r", encoding="utf-8", errors="ignore") as f:
+            virt_content = f.read()
+
+    vmb_content = ""
+    if os.path.exists(POSTFIX_VMAILBOX):
+        with open(POSTFIX_VMAILBOX, "r", encoding="utf-8", errors="ignore") as f:
+            vmb_content = f.read()
+
+    admin_target = f"admin@{domain_name}"
+    added_lines: List[str] = []
+    for alias_pfx in STANDARD_DOMAIN_ALIASES:
+        alias_addr = f"{alias_pfx}@{domain_name}"
+        if re.search(rf"(?m)^{re.escape(alias_addr)}\s+", virt_content):
+            continue
+        if re.search(rf"(?m)^{re.escape(alias_addr)}\s+", vmb_content):
+            continue
+        added_lines.append(f"{alias_addr} {admin_target}\n")
+
+    if not added_lines:
+        return False
+
+    sep = "\n" if (virt_content and not virt_content.endswith("\n")) else ""
+    new_content = f"{virt_content}{sep}{''.join(added_lines)}"
+    return _sync_postfix_virtual_file(new_content)
+
+
 def ensure_system_domain(domain_name: str, strict: bool = False):
-    """Ensure domain directory exists in /var/vmail and domain is registered in Postfix virtual_mailbox_domains."""
+    """Ensure domain directory exists in /var/vmail, registered in Postfix virtual_mailbox_domains, with RFC standard aliases."""
     domain_name = (domain_name or "").strip().lower()
     if not domain_name or not DOMAIN_RE.match(domain_name):
         if strict:
@@ -730,6 +777,7 @@ def ensure_system_domain(domain_name: str, strict: bool = False):
             os.makedirs(domain_dir, exist_ok=True)
             _safe_chown_vmail(domain_dir)
 
+            need_reload = False
             if shutil.which("postconf"):
                 out = subprocess.check_output(["postconf", "-h", "virtual_mailbox_domains"], text=True).strip()
                 domains = [d.strip() for d in re.split(r"[\s,]+", out) if d.strip()]
@@ -737,8 +785,13 @@ def ensure_system_domain(domain_name: str, strict: bool = False):
                     domains.append(domain_name)
                     new_val = ", ".join(domains)
                     subprocess.run(["postconf", "-e", f"virtual_mailbox_domains = {new_val}"], check=True)
-                    if shutil.which("postfix"):
-                        subprocess.run(["postfix", "reload"], check=True)
+                    need_reload = True
+
+            if _ensure_domain_standard_aliases_locked(domain_name):
+                need_reload = True
+
+            if need_reload and shutil.which("postfix"):
+                subprocess.run(["postfix", "reload"], check=True)
     except Exception as e:
         if strict:
             raise SystemProvisioningError(f"系统域名配置失败 ({domain_name}): {e}") from e
@@ -774,7 +827,16 @@ def provision_system_mailbox(domain_name: str, prefix: str, strict: bool = False
                 raise SystemProvisioningError(f"Maildir 目录初始化校验失败: {target_maildir}")
             _safe_chown_vmail(mb_root)
 
-            # 1. Ensure /etc/postfix/vmailbox entry
+            # 1. Ensure /etc/postfix/vmailbox entry (and remove shadowing standard alias if creating dedicated postmaster/abuse/root inbox)
+            need_reload = False
+            if prefix in STANDARD_DOMAIN_ALIASES and os.path.exists(POSTFIX_VIRTUAL):
+                with open(POSTFIX_VIRTUAL, "r", encoding="utf-8", errors="ignore") as vf:
+                    v_lines = vf.readlines()
+                kept_v_lines = [ln for ln in v_lines if not re.match(rf"^{re.escape(full_address)}\s+", ln.strip())]
+                if len(kept_v_lines) != len(v_lines):
+                    _sync_postfix_virtual_file("".join(kept_v_lines))
+                    need_reload = True
+
             if os.path.exists(POSTFIX_VMAILBOX):
                 with open(POSTFIX_VMAILBOX, "r", encoding="utf-8", errors="ignore") as f:
                     vmb_content = f.read()
@@ -785,8 +847,10 @@ def provision_system_mailbox(domain_name: str, prefix: str, strict: bool = False
                     _atomic_write_text(POSTFIX_VMAILBOX, new_content, mode=0o644)
                     if shutil.which("postmap"):
                         subprocess.run(["postmap", POSTFIX_VMAILBOX], check=True)
-                    if shutil.which("postfix"):
-                        subprocess.run(["postfix", "reload"], check=True)
+                    need_reload = True
+
+            if need_reload and shutil.which("postfix"):
+                subprocess.run(["postfix", "reload"], check=True)
 
             # 2. Ensure /etc/dovecot/users entry (Critical for Dovecot LMTP delivery, password login locked)
             if os.path.exists(DOVECOT_USERS):
@@ -827,17 +891,30 @@ def deprovision_system_mailbox(domain_name: str, prefix: str, strict: bool = Fal
 
     try:
         with _provisioning_lock:
-            # 1. Remove from /etc/postfix/vmailbox
+            # 1. Remove from /etc/postfix/vmailbox (and restore standard alias -> admin@ if domain still active)
+            need_reload = False
+            vmb_after = ""
             if os.path.exists(POSTFIX_VMAILBOX):
                 with open(POSTFIX_VMAILBOX, "r", encoding="utf-8", errors="ignore") as f:
                     lines = f.readlines()
                 new_lines = [ln for ln in lines if not re.match(rf"^{re.escape(full_address)}\s+", ln.strip())]
+                vmb_after = "".join(new_lines)
                 if len(new_lines) != len(lines):
-                    _atomic_write_text(POSTFIX_VMAILBOX, "".join(new_lines), mode=0o644)
+                    _atomic_write_text(POSTFIX_VMAILBOX, vmb_after, mode=0o644)
                     if shutil.which("postmap"):
                         subprocess.run(["postmap", POSTFIX_VMAILBOX], check=True)
-                    if shutil.which("postfix"):
-                        subprocess.run(["postfix", "reload"], check=True)
+                    need_reload = True
+
+            if (
+                prefix in STANDARD_DOMAIN_ALIASES
+                and os.path.exists(POSTFIX_VIRTUAL)
+                and re.search(rf"(?m)^admin@{re.escape(domain_name)}\s+", vmb_after)
+            ):
+                if _ensure_domain_standard_aliases_locked(domain_name):
+                    need_reload = True
+
+            if need_reload and shutil.which("postfix"):
+                subprocess.run(["postfix", "reload"], check=True)
 
             # 2. Remove from /etc/dovecot/users
             if os.path.exists(DOVECOT_USERS):
@@ -876,14 +953,26 @@ def deprovision_system_domain(domain_name: str, strict: bool = False):
         return
     try:
         with _provisioning_lock:
+            need_reload = False
+            if os.path.exists(POSTFIX_VIRTUAL):
+                with open(POSTFIX_VIRTUAL, "r", encoding="utf-8", errors="ignore") as vf:
+                    v_lines = vf.readlines()
+                dom_suffix_re = re.compile(rf"^[^\s#]+@{re.escape(domain_name)}(?:\s|$)", re.IGNORECASE)
+                kept_v_lines = [ln for ln in v_lines if not dom_suffix_re.match(ln.strip())]
+                if len(kept_v_lines) != len(v_lines):
+                    _sync_postfix_virtual_file("".join(kept_v_lines))
+                    need_reload = True
+
             if shutil.which("postconf"):
                 out = subprocess.check_output(["postconf", "-h", "virtual_mailbox_domains"], text=True).strip()
                 domains = [d.strip() for d in re.split(r"[\s,]+", out) if d.strip()]
                 if domain_name in domains:
                     remaining = [d for d in domains if d != domain_name]
                     subprocess.run(["postconf", "-e", f"virtual_mailbox_domains = {', '.join(remaining)}"], check=True)
-                    if shutil.which("postfix"):
-                        subprocess.run(["postfix", "reload"], check=True)
+                    need_reload = True
+
+            if need_reload and shutil.which("postfix"):
+                subprocess.run(["postfix", "reload"], check=True)
             domain_dir = _safe_vmail_path(domain_name)
             if os.path.exists(domain_dir):
                 trash_root = _safe_vmail_path(".trash")
@@ -1379,7 +1468,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
-        "guide": "请开启 Google 两步验证，并在「Google 账号 -> 安全性 -> 应用专用密码 (App Passwords)」生成 16 位专用密码填入。"
+        "guide_url": "https://myaccount.google.com/apppasswords",
+        "guide": "请先开启 Google 两步验证，再前往 myaccount.google.com/apppasswords 生成 16 位应用专用密码填入（Gmail 个人版已默认开启 IMAP，勿填账号密码）。"
     },
     "qq": {
         "id": "qq",
@@ -1389,7 +1479,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "smtp.qq.com",
         "smtp_port": 465,
-        "guide": "请在「QQ 邮箱网页版 -> 设置 -> 账户 -> POP3/IMAP/SMTP服务」开启 IMAP/SMTP 服务，并生成 16 位授权码填入。"
+        "guide_url": "https://mail.qq.com",
+        "guide": "请用电脑浏览器登录 mail.qq.com，进入「设置 -> 账号与安全（旧版为账户）-> POP3/IMAP/SMTP 服务」开启 IMAP/SMTP 并生成 16 位授权码（手机 App 无此入口，勿填 QQ 密码）。"
     },
     "163": {
         "id": "163",
@@ -1399,7 +1490,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "smtp.163.com",
         "smtp_port": 465,
-        "guide": "请在「网易邮箱网页版 -> 设置 -> POP3/SMTP/IMAP」开启 IMAP/SMTP 服务，并新增客户端授权密码填入。"
+        "guide_url": "https://mail.163.com",
+        "guide": "请用电脑浏览器登录网易邮箱网页版，进入「设置 -> POP3/SMTP/IMAP」开启 IMAP/SMTP 服务，短信验证后复制 16 位客户端授权密码（仅显示一次）。"
     },
     "outlook": {
         "id": "outlook",
@@ -1409,7 +1501,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "smtp.office365.com",
         "smtp_port": 587,
-        "guide": "请在 Microsoft 账户安全设置中生成应用密码，并确保已启用 IMAP 访问。"
+        "guide_url": "https://outlook.live.com/mail/0/options/mail/forwarding",
+        "guide": "微软已自 2024 年 9 月起对个人版 Outlook / Hotmail 停用密码与应用密码直连 IMAP（强制 OAuth2），建议在 Outlook 网页版设置自动转发；此入口仅适用于仍支持传统 IMAP 的企业 / 自托管 Exchange。"
     },
     "icloud": {
         "id": "icloud",
@@ -1419,7 +1512,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "smtp.mail.me.com",
         "smtp_port": 587,
-        "guide": "请前往 appleid.apple.com「登录和安全 -> App 专用密码」生成专用密码填入。"
+        "guide_url": "https://account.apple.com",
+        "guide": "请开启双重认证后登录 account.apple.com，进入「登录与安全 -> App 专用密码」生成 16 位密码（保留短横线完整粘贴，勿填 Apple 账户主密码）。"
     },
     "custom": {
         "id": "custom",
@@ -1429,7 +1523,8 @@ EXTERNAL_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "imap_port": 993,
         "smtp_host": "",
         "smtp_port": 465,
-        "guide": "支持接入任意企业邮箱（腾讯企邮、阿里企邮、飞书邮箱）或外部自建邮局，请填写对应的 IMAP 与 SMTP 服务器地址。"
+        "guide_url": "",
+        "guide": "支持接入任意企业邮箱（腾讯企邮、阿里企邮、飞书邮箱）或外部自建邮局，请填写对应的 IMAP 与 SMTP 服务器地址及客户端授权密码。"
     }
 }
 
