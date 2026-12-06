@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { useMailStore } from '../stores/mail'
-import { X, Check, ChevronDown, Loader2 } from 'lucide-vue-next'
+import { X, Check, ChevronDown, Loader2, ExternalLink, Info, AlertTriangle, Eye, EyeOff } from 'lucide-vue-next'
 
 const store = useMailStore()
 
@@ -15,7 +15,23 @@ const PROVIDERS = [
     smtp_host: 'smtp.gmail.com',
     smtp_port: 465,
     placeholder: 'name@gmail.com',
-    guide: '需使用 Google 账号 16 位「应用专用密码 (App Password)」'
+    passwordPlaceholder: '输入 16 位 Google 应用专用密码',
+    guideTitle: 'Gmail 应用专用密码指引',
+    guideUrl: 'https://myaccount.google.com/apppasswords',
+    guideLinkText: '前往生成',
+    guideSteps: [
+      [
+        { text: '请先在 Google 账户开启 ' },
+        { text: '两步验证', strong: true },
+        { text: '（个人版 Gmail 已默认启用 IMAP，无需手动查找开关）。' }
+      ],
+      [
+        { text: '点右上角「前往生成」创建 ' },
+        { text: '16 位应用专用密码', strong: true },
+        { text: ' 并粘贴至上方密码框。' }
+      ]
+    ],
+    guideNote: '请勿填写 Google 登录密码；若为 Workspace 企业邮箱，可能受管理员 OAuth 策略限制。'
   },
   {
     id: 'qq',
@@ -26,7 +42,27 @@ const PROVIDERS = [
     smtp_host: 'smtp.qq.com',
     smtp_port: 465,
     placeholder: '123456@qq.com',
-    guide: '需在 QQ 邮箱「设置 → 账户」开启 IMAP/SMTP 并生成授权码'
+    passwordPlaceholder: '输入 16 位 QQ 邮箱授权码',
+    guideTitle: 'QQ 邮箱授权码指引',
+    guideUrl: 'https://mail.qq.com',
+    guideLinkText: '打开网页版',
+    guideSteps: [
+      [
+        { text: '使用 ' },
+        { text: '电脑浏览器', strong: true },
+        { text: ' 登录 mail.qq.com → 右上角 ' },
+        { text: '设置 → 账号与安全', strong: true },
+        { text: '（旧版为「账户」）。' }
+      ],
+      [
+        { text: '下滑找到 ' },
+        { text: 'POP3/IMAP/SMTP 服务', strong: true },
+        { text: '，开启 IMAP/SMTP 并验证手机，复制 ' },
+        { text: '16 位授权码', strong: true },
+        { text: '。' }
+      ]
+    ],
+    guideNote: '手机 QQ / 邮箱 App 无此入口；未绑定手机号时该选项会隐藏；请勿填写 QQ 登录密码。'
   },
   {
     id: '163',
@@ -37,7 +73,27 @@ const PROVIDERS = [
     smtp_host: 'smtp.163.com',
     smtp_port: 465,
     placeholder: 'name@163.com',
-    guide: '需在网易邮箱开启 IMAP/SMTP 并填入客户端授权密码'
+    passwordPlaceholder: '输入 16 位客户端授权密码',
+    guideTitle: '网易邮箱授权密码指引',
+    guideUrl: 'https://mail.163.com',
+    guideLinkText: '打开网页版',
+    guideSteps: [
+      [
+        { text: '使用 ' },
+        { text: '电脑浏览器', strong: true },
+        { text: ' 登录网易邮箱网页版 → 顶部 ' },
+        { text: '设置 → POP3/SMTP/IMAP', strong: true },
+        { text: '。' }
+      ],
+      [
+        { text: '开启 ' },
+        { text: 'IMAP/SMTP 服务', strong: true },
+        { text: ' 并完成短信验证，复制弹出的 ' },
+        { text: '16 位客户端授权密码', strong: true },
+        { text: '。' }
+      ]
+    ],
+    guideNote: '授权密码仅完整显示一次，遗忘可在同页「新增授权密码」；输入 126 / yeah 邮箱会自动切换配置。'
   },
   {
     id: 'outlook',
@@ -48,7 +104,24 @@ const PROVIDERS = [
     smtp_host: 'smtp.office365.com',
     smtp_port: 587,
     placeholder: 'name@outlook.com',
-    guide: '需填入 Microsoft 应用专用密码并开启 IMAP'
+    passwordPlaceholder: '仅适用于仍支持传统 IMAP 的企业 / 自托管账户',
+    guideTitle: '微软已停用个人版密码直连',
+    guideTone: 'warn',
+    guideUrl: 'https://outlook.live.com/mail/0/options/mail/forwarding',
+    guideLinkText: '转发设置',
+    guideSteps: [
+      [
+        { text: '微软自 2024 年 9 月起已对 ' },
+        { text: '个人版 Outlook / Hotmail', strong: true },
+        { text: ' 停用密码与应用密码直连 IMAP（强制 OAuth2）。' }
+      ],
+      [
+        { text: '个人账号建议点右上角配置 ' },
+        { text: '自动转发', strong: true },
+        { text: ' 至你的 PrismMail 域名邮箱收信。' }
+      ]
+    ],
+    guideNote: '若使用仍保留传统 IMAP 的企业 / 自托管 Exchange，可展开下方服务器参数调整主机与端口。'
   },
   {
     id: 'icloud',
@@ -59,7 +132,25 @@ const PROVIDERS = [
     smtp_host: 'smtp.mail.me.com',
     smtp_port: 587,
     placeholder: 'name@icloud.com',
-    guide: '需在 appleid.apple.com 生成 App 专用密码'
+    passwordPlaceholder: '输入 App 专用密码 (xxxx-xxxx-xxxx-xxxx)',
+    guideTitle: 'iCloud App 专用密码指引',
+    guideUrl: 'https://account.apple.com',
+    guideLinkText: 'Apple 账户',
+    guideSteps: [
+      [
+        { text: '确保 Apple 账户已开启 ' },
+        { text: '双重认证', strong: true },
+        { text: '，登录 account.apple.com → ' },
+        { text: '登录与安全 → App 专用密码', strong: true },
+        { text: '。' }
+      ],
+      [
+        { text: '点击生成并完整复制 ' },
+        { text: '16 位专用密码', strong: true },
+        { text: '（连同中间短横线一起粘贴）。' }
+      ]
+    ],
+    guideNote: '请勿填写 Apple 账户主密码；收信主机为 imap.mail.me.com，发信为 smtp.mail.me.com:587。'
   },
   {
     id: 'custom',
@@ -70,13 +161,30 @@ const PROVIDERS = [
     smtp_host: '',
     smtp_port: 465,
     placeholder: 'user@company.com',
-    guide: '配置自定义 IMAP 与 SMTP 服务器信息'
+    passwordPlaceholder: '输入邮箱客户端授权码或密码',
+    guideTitle: '自定义邮局配置指引',
+    guideUrl: '',
+    guideLinkText: '',
+    guideSteps: [
+      [
+        { text: '展开下方 ' },
+        { text: '服务器参数', strong: true },
+        { text: '，填写服务商提供的 IMAP / SMTP 主机名与端口。' }
+      ],
+      [
+        { text: '密码框填写对应的 ' },
+        { text: '客户端授权密码', strong: true },
+        { text: '（腾讯企邮、阿里企邮、飞书邮箱及自建邮局均支持）。' }
+      ]
+    ],
+    guideNote: '常见加密端口：IMAP SSL 为 993，SMTP SSL 为 465，SMTP STARTTLS 为 587。'
   }
 ]
 
 const selectedProvider = ref('gmail')
 const address = ref('')
 const authPassword = ref('')
+const showPassword = ref(false)
 const remarkName = ref('')
 const imapHost = ref('imap.gmail.com')
 const imapPort = ref(993)
@@ -91,6 +199,17 @@ const statusMsg = ref(null)
 
 const currentProviderCfg = computed(() => {
   return PROVIDERS.find(p => p.id === selectedProvider.value) || PROVIDERS[0]
+})
+
+const guideLink = computed(() => {
+  const cfg = currentProviderCfg.value
+  if (!cfg.guideUrl) return null
+  if (cfg.id === '163') {
+    const dom = address.value.trim().toLowerCase().split('@')[1] || ''
+    if (dom === '126.com') return { url: 'https://mail.126.com', text: '打开 126 邮箱' }
+    if (dom === 'yeah.net') return { url: 'https://mail.yeah.net', text: '打开 Yeah 邮箱' }
+  }
+  return { url: cfg.guideUrl, text: cfg.guideLinkText || '前往查看' }
 })
 
 const availableLabels = computed(() => {
@@ -160,6 +279,7 @@ watch(
   (isOpen) => {
     if (isOpen) {
       statusMsg.value = null
+      showPassword.value = false
       const editing = store.editingExternalMailbox
       if (editing) {
         selectedProvider.value = editing.provider && editing.provider !== 'local' ? editing.provider : 'custom'
@@ -246,7 +366,7 @@ const handleSaveAndSync = async () => {
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeModal"
     >
-      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
+      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-5 pb-safe-card space-y-4">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--border-hairline)]">
           <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">接入外部邮箱</h3>
           <button @click="closeModal" class="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
@@ -289,14 +409,92 @@ const handleSaveAndSync = async () => {
             />
           </div>
 
-          <div class="space-y-1">
-            <input
-              v-model="authPassword"
-              type="password"
-              placeholder="授权码 / 应用专用密码"
-              class="w-full bg-[var(--bg-input)] border border-[var(--border-hairline)] focus:border-[var(--border-focus)] rounded-xl px-3 py-2 text-[12.5px] font-mono text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition"
-            />
-            <p class="text-[11px] text-[var(--text-muted)] px-1">{{ currentProviderCfg.guide }}</p>
+          <div class="space-y-2.5">
+            <div class="relative">
+              <input
+                v-model="authPassword"
+                :type="showPassword ? 'text' : 'password'"
+                :placeholder="currentProviderCfg.passwordPlaceholder"
+                class="w-full bg-[var(--bg-input)] border border-[var(--border-hairline)] focus:border-[var(--border-focus)] rounded-xl pl-3 pr-9 py-2 text-[12.5px] font-mono text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition"
+              />
+              <button
+                type="button"
+                @click="showPassword = !showPassword"
+                :title="showPassword ? '隐藏授权码' : '显示授权码'"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+              >
+                <EyeOff v-if="showPassword" class="w-3.5 h-3.5" />
+                <Eye v-else class="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <!-- Obsidian Structured Readability Guide Card -->
+            <div
+              :class="[
+                'rounded-xl border px-3.5 py-3 space-y-2',
+                currentProviderCfg.guideTone === 'warn'
+                  ? 'bg-amber-500/10 border-amber-500/25'
+                  : 'bg-[var(--bg-subtle)] border-[var(--border-hairline)]'
+              ]"
+            >
+              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--border-hairline)]">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle
+                    v-if="currentProviderCfg.guideTone === 'warn'"
+                    class="w-3.5 h-3.5 flex-shrink-0 text-amber-500"
+                  />
+                  <Info
+                    v-else
+                    class="w-3.5 h-3.5 flex-shrink-0 text-[var(--text-muted)]"
+                  />
+                  <span
+                    :class="[
+                      'text-[12px] font-medium truncate',
+                      currentProviderCfg.guideTone === 'warn'
+                        ? 'text-amber-500'
+                        : 'text-[var(--text-primary)]'
+                    ]"
+                  >
+                    {{ currentProviderCfg.guideTitle }}
+                  </span>
+                </div>
+                <a
+                  v-if="guideLink"
+                  :href="guideLink.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--accent-blue,#3b82f6)] hover:underline underline-offset-2 flex-shrink-0"
+                >
+                  <span>{{ guideLink.text }}</span>
+                  <ExternalLink class="w-3 h-3" />
+                </a>
+              </div>
+
+              <ol class="space-y-1.5 text-[12px] leading-[1.6] text-[var(--text-secondary)]">
+                <li
+                  v-for="(step, sIdx) in currentProviderCfg.guideSteps"
+                  :key="sIdx"
+                  class="flex items-start gap-2"
+                >
+                  <span class="w-4 h-4 rounded-md bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] font-mono text-[10px] flex items-center justify-center flex-shrink-0 mt-[2px] select-none">
+                    {{ sIdx + 1 }}
+                  </span>
+                  <span class="min-w-0">
+                    <template v-for="(seg, pIdx) in step" :key="pIdx">
+                      <strong v-if="seg.strong" class="font-semibold text-[var(--text-primary)]">{{ seg.text }}</strong>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                </li>
+              </ol>
+
+              <p
+                v-if="currentProviderCfg.guideNote"
+                class="pt-1.5 border-t border-[var(--border-hairline)] text-[11px] leading-[1.55] text-[var(--text-muted)]"
+              >
+                {{ currentProviderCfg.guideNote }}
+              </p>
+            </div>
           </div>
 
           <!-- Group Pills -->
