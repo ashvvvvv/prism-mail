@@ -1,26 +1,112 @@
-# PrismMail · Agent Harness API 接入指南 (Hermes / Automation)
+# PrismMail · AI Agent 接入指南（MCP + Skill + REST API）
 
-PrismMail 专为外部 AI Agent Harness（如 **Hermes**、MCP Server、自动化脚本）提供原生 REST API，支持查询新邮件、提取纯文本内容、一步获取验证码/激活链接、读取与发送附件、自动开通邮箱、发信与回复、以及读写 AI 结构化摘要。
+PrismMail 为 AI Agent（Claude Code、Cursor、Antigravity、Claude Desktop、Cherry Studio、Dify、n8n、OpenClaw / Hermes）与自动化脚本提供**原生 Remote MCP 服务 (`/mcp`)**、**跨平台 Agent Skill (`skills/prism-mail/`)** 以及**底层 REST API (`/api/agent/*`)**。
 
-- **服务地址示例**：`https://mail.example.com`（本地调用：`http://127.0.0.1:8000`）
+- **推荐接入方式**：原生 Streamable HTTP MCP 端点 `https://mail.example.com/mcp` + 配套 Skill [`skills/prism-mail/SKILL.md`](./skills/prism-mail/SKILL.md)
+- **客户端 60 秒配置速查**：登录 Web 端 `/account` 打开 **「60 秒接入 AI Agent（MCP）」** 面板，或查阅 [`skills/prism-mail/references/client-configs.md`](./skills/prism-mail/references/client-configs.md)
 - **交互式 OpenAPI 文档**：`https://mail.example.com/docs`
-- **自描述接口规范**：`GET /api/agent/spec`
-- **全站强制鉴权**：自动化接口采用最小权限隔离，`Authorization: Bearer <API_KEY>`（或 `X-API-Key: <API_KEY>`）专用于访问 `/api/agent/*` 以及外部邮箱绑定/同步接口（`POST /api/external-mailboxes`、`POST /api/external-mailboxes/{mailbox_id}/sync`），管理面板接口要求管理员 Web 会话鉴权；密钥可在登录后前往 `/account` 查看或重置。
+- **旧版自描述端点**：`GET /api/agent/spec`（**已废弃 / Deprecated**，请改用原生 `/mcp` 协议的 `tools/list` 工具发现或 `/docs`）
 
 ---
 
-## 1. 一键获取最新验证码 / 最新邮件 (`GET /api/agent/code` 或 `/api/agent/mails/latest`)
+## 1. 推荐接入：原生 Remote MCP (`/mcp`) + Agent Skill
 
-适用于注册/登录流程中等待验证码或验证链接（Magic Link）：
-- `GET /api/agent/code`：默认检索最近 `30` 分钟内的邮件（可通过 `within_minutes` 调整，传 `0` 则不限时间），优先返回最新包含数字验证码 **或** 可信验证/登录链接的邮件，并自动跳过普通通知邮件。
-- `GET /api/agent/mails/latest`：始终返回符合过滤条件（可选 `within_minutes`）的最新一封匹配邮件。
+### 1.1 连接与安全边界
+
+- **端点地址**：`https://mail.example.com/mcp`（本地开发：`http://127.0.0.1:8000/mcp`；请使用精确路径 `/mcp`，不带末尾斜杠）。
+- **传输协议**：MCP Streamable HTTP（无状态 JSON 响应，`stateless_http=True, json_response=True`）。
+- **严格鉴权**：`/mcp` **仅接受** `Authorization: Bearer <API_KEY>`（明确拒绝浏览器 `prism_session` Cookie 与 `X-API-Key` 请求头；未鉴权统一返回 `401 JSON` + `WWW-Authenticate: Bearer`，不重定向至 `/login`）。
+- **Origin 防护**：非浏览器 MCP 客户端可省略 `Origin`；携带 `Origin` 的浏览器请求仅放行 `PRISM_PUBLIC_ORIGIN` 或 `localhost`/`127.0.0.1`/`[::1]`，否则返回 `403`。
+- **内容隔离**：邮件正文与附件文本均经隐藏 CSS / 不可见 Unicode / MIME-cloak 清洗，并由随机 Nonce 不可信边界 (`<<<UNTRUSTED_*>>>`) 包裹，防止间接 Prompt Injection。
+
+### 1.2 8 个核心 MCP 工具
+
+| 工具名 | 权限策略要求 | 能力与安全约束 |
+| :--- | :--- | :--- |
+| `list_mailboxes` | `allowed_addresses` | 列出可用自有域名 (`local_domains`)、邮箱列表、未读数及外部邮箱同步状态 (`is_external`, `provider`, `sync_status`, `last_synced_at`) |
+| `create_mailbox` | `allow_provision` | 在自有域名下幂等开通新邮箱（自动同步 Postfix + Dovecot + Maildir）；默认关闭 |
+| `search_mails` | `allowed_addresses`（开启 `sync_external` 时需 `allow_sync`） | 多条件检索邮件元数据与 `<=160` 字符清洗摘要（**零正文、零 HTML**）；`since` 基于服务端 `received_at`，支持 `inbox`/`sent`/`drafts`/`trash`/`starred`/`archive`/`all` |
+| `wait_for_code` | `allowed_addresses`（外部同步需 `allow_sync`） | 异步轮询等待 OTP 验证码或验证链接（单次上限 `45s`，通过 `resume_since` 续查；**不返回正文**；仅从可见 DOM 提取 `auth_links`） |
+| `read_mail` | `allowed_addresses` | 纯只读获取单封邮件的清洗可见文本（默认 `max_chars=4000` + `body_offset` 分页、随机 Nonce 不可信边界、MIME-cloak 检测，无 HTML、无 Base64、不改已读状态） |
+| `read_attachment` | `allowed_addresses` | 服务端提取 PDF/TXT/CSV/JSON/HTML 附件纯文本（`<=10 MB`、`<=10` 页 PDF、分页 + 不可信边界，不内联 Base64） |
+| `triage_mails` | `allow_triage` | 批量整理 1–50 封邮件（已读、星标、标签、AI 摘要/分类、移入 `inbox`/`archive`/`trash`；**禁止永久删除**） |
+| `create_draft` | `allow_triage` | 零 SMTP 外发，直接保存草稿至 `drafts` 文件夹并返回 `review_url`，由用户在 Web 端草稿箱审阅并点击 **编辑并发送** |
+
+> **为什么 MCP 不暴露 `send_mail`？** 为消除间接 Prompt Injection 导致的静默外发风险，MCP 默认采用 **草稿优先（Draft-First）** 模式：Agent 调用 `create_draft` 落库草稿，人类用户在 Web 工作台草稿箱审阅后一键发送。如需脚本全自动直发，请显式开启 `allow_send` 并调用 REST `POST /api/agent/send`。
+
+### 1.3 配套 Agent Skill (`skills/prism-mail/`)
+
+仓库内置符合 `agentskills.io` 开放标准的 [`skills/prism-mail/`](./skills/prism-mail/)，包含：
+- [`SKILL.md`](./skills/prism-mail/SKILL.md)：OTP 验证码捕获（45s 续查循环与别名规范）、每日收件箱分诊与发票提取、草稿审阅闭环与防注入安全守则。
+- [`references/client-configs.md`](./skills/prism-mail/references/client-configs.md)：Claude Code、Cursor、Antigravity、Cherry Studio、Dify、n8n、OpenClaw / Hermes、Claude Desktop (`mcp-remote`) 接入模板。
+- [`references/troubleshooting.md`](./skills/prism-mail/references/troubleshooting.md)：策略拒绝、外部 IMAP 同步错误与超时排查手册。
+
+---
+
+## 2. 细粒度权限策略 (`agent_policy`)
+
+所有 MCP 工具与 `/api/agent/*` 接口统一受控于 `/account` 页面的 **「AI Agent 权限策略」**（5 项独立配置）：
+
+| 策略字段 | 默认值 | 控制范围 |
+| :--- | :---: | :--- |
+| `allow_triage` | `true` | `triage_mails`、`create_draft`、`mark_read=true`、`POST /api/agent/mails/{id}/summary`、`POST /api/agent/triage`、`POST /api/agent/drafts` |
+| `allow_provision` | `false` | `create_mailbox`、`POST /api/agent/mailboxes` |
+| `allow_sync` | `true` | 外部 IMAP 实时同步（`sync_external=true`、`wait_for_code` 实时拉取、`POST /api/external-mailboxes/{id}/sync`） |
+| `allow_send` | `false` | REST 直接外发 SMTP（`POST /api/agent/send`、`POST /api/agent/reply`；**谨慎开启**） |
+| `allowed_addresses` | `[]`（不限） | 允许访问的邮箱地址白名单（逗号/换行分隔；对所有 MCP 工具与 REST 端点生效） |
+
+> **安全变更提示**：外部邮箱绑定接口 `POST /api/external-mailboxes` 已收紧为 **仅限管理员 Web 会话调用**（不再对 API Key 放行）；仅外部邮箱同步触发接口 `POST /api/external-mailboxes/{mailbox_id}/sync` 继续支持 API Key（受 `allow_sync` 控制）。
+
+---
+
+## 3. REST API 参考（自动化脚本 / Webhook / Cron）
+
+REST 接口位于 `/api/agent/*`，支持 `Authorization: Bearer <API_KEY>`（或 `X-API-Key: <API_KEY>`）鉴权。
+
+### 3.1 新增：保存草稿 (`POST /api/agent/drafts`) 与批量分诊 (`POST /api/agent/triage`)
+
+与 MCP `create_draft` / `triage_mails` 共享同一后端服务与策略校验（均受 `allow_triage` 与 `allowed_addresses` 控制）：
 
 ```bash
-# 获取指定邮箱最新的一封邮件及提取出的验证码/链接
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/code?address=verify@example.com"
+# 保存邮件草稿（零 SMTP 外发，保存到草稿箱供 Web 端审阅发送）
+curl -s -X POST "https://mail.example.com/api/agent/drafts" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "from_address": "admin@example.com",
+    "to": "partner@example.org",
+    "subject": "Re: Project Sync",
+    "text": "Thanks for the update. We can confirm Thursday 15:00.",
+    "reply_to_mail_id": 90
+  }'
 
-# 仅获取最近 15 分钟内的未读验证码邮件，并在读取后标记为已读
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/code?address=verify@example.com&unread_only=true&within_minutes=15&mark_read=true"
+# 批量整理邮件（已读 / 星标 / 归档 / 软删至废纸篓 / 写入标签与摘要）
+curl -s -X POST "https://mail.example.com/api/agent/triage" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "mail_ids": [90, 91],
+    "is_read": true,
+    "folder": "archive",
+    "tags": ["invoice", "2026-q4"],
+    "category": "账单发票",
+    "summary": "十月云服务账单已归档"
+  }'
+```
+
+### 3.2 一键获取最新验证码 / 最新邮件 (`GET /api/agent/code` & `GET /api/agent/mails/latest`)
+
+- `GET /api/agent/code`：默认检索最近 `30` 分钟内（基于服务端 `received_at`）包含数字验证码 **或** 高置信度可见验证链接的邮件，跳过普通通知邮件。
+- `GET /api/agent/mails/latest`：返回符合过滤条件的最新一封匹配邮件。
+
+```bash
+# 获取指定邮箱最新验证码或验证链接
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/code?address=verify@example.com"
+
+# 仅获取最近 15 分钟内未读验证码并标记已读（mark_read=true 需 allow_triage=true）
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/code?address=verify@example.com&unread_only=true&within_minutes=15&mark_read=true"
 ```
 
 返回示例：
@@ -41,42 +127,28 @@ curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent
 }
 ```
 
----
-
-## 2. 多条件检索与读取新建邮件内容 (`GET /api/agent/mails`)
-
-默认直接返回清洗后的纯文本正文 `body_text`、提取的 `verification_codes` 和 `links`，无需 N+1 次请求：
+### 3.3 多条件检索邮件 (`GET /api/agent/mails`)
 
 ```bash
-# 查询最近 24 小时所有未读邮件
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/mails?unread_only=true&since=24h&limit=20"
+# 查询最近 24 小时所有未读邮件（建议先设 include_body=false 减少载荷）
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/mails?unread_only=true&since=24h&include_body=false&limit=20"
 
-# 按邮箱前缀/地址、发件人或全文关键字过滤
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/mails?address=admin@example.com&search=invoice"
+# 按邮箱地址与关键字检索
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/mails?address=admin@example.com&search=invoice"
 ```
 
-支持参数：
-- `address`：邮箱地址或前缀（如 `admin@example.com` 或 `admin`）
-- `domain`：域名过滤（如 `example.com`）
-- `folder`：`inbox`（默认）| `sent` | `trash` | `all`
-- `unread_only`：`true` | `false`
-- `since`：支持相对时间（`15m`、`2h`、`7d`）或 ISO 时间戳（`2026-11-07T00:00:00Z`）
-- `sender` / `subject` / `search`：关键字过滤
-- `include_body`：默认 `true`（返回 `body_text`）
-- `include_html`：默认 `false`（设为 `true` 返回原始 `body_html`）
-- `mark_read`：默认 `false`（设为 `true` 自动标记为已读）
+常用参数：`address`、`mailbox_id`、`domain`、`folder`（`inbox` | `sent` | `drafts` | `trash` | `all`）、`unread_only`、`since`（`15m` / `2h` / `7d` 或 ISO 时间戳）、`sender`、`subject`、`search`、`include_body`（默认 `true`）、`include_html`（默认 `false`）、`mark_read`（默认 `false`，需 `allow_triage`）、`limit`（1..200）、`offset`。
 
----
-
-## 3. 单封邮件读取与 AI 总结读写 (`GET /api/agent/mails/{mail_id}` & `POST /api/agent/mails/{mail_id}/summary`)
-
-供外部 Agent 按需读取单封邮件全文并生成总结，或将总结/分类/标签写回邮局数据库：
+### 3.4 单封读取与 AI 摘要写回 (`GET /api/agent/mails/{mail_id}` & `POST /api/agent/mails/{mail_id}/summary`)
 
 ```bash
-# 读取邮件完整内容（默认无痕读取，不改变未读状态）
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/mails/90"
+# 读取单封邮件（无痕读取，建议传 include_html=false）
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/mails/90?include_html=false"
 
-# 读取或写回 AI 总结与标签
+# 写回 AI 总结与标签（需 allow_triage=true）
 curl -s -X POST "https://mail.example.com/api/agent/mails/90/summary" \
   -H "Authorization: Bearer <API_KEY>" \
   -H "Content-Type: application/json" \
@@ -88,101 +160,26 @@ curl -s -X POST "https://mail.example.com/api/agent/mails/90/summary" \
   }'
 ```
 
----
-
-## 3.5 邮件附件读取、文本/PDF 提取与原文件下载 (`GET /api/agent/mails/{mail_id}/attachments`)
-
-所有邮件查询接口（`/api/agent/mails`、`/api/agent/mails/{mail_id}`）返回的 `attachments` 列表已自动附带 `index` 与 `agent_download_url`（适用于自有域名邮箱与外部 IMAP 邮箱）：
+### 3.5 附件提取与下载 (`GET /api/agent/mails/{mail_id}/attachments`)
 
 ```bash
-# 1) 查看附件清单，并自动提取 PDF / TXT / CSV / JSON / HTML 附件内的纯文本供 AI 阅读
+# 1) 提取 PDF / TXT / CSV / JSON / HTML 附件纯文本
 curl -s "https://mail.example.com/api/agent/mails/90/attachments?extract_text=true" \
   -H "Authorization: Bearer <API_KEY>"
 
-# 2) 一步内联获取中小附件的 Base64 内容（默认上限 15MB）
-curl -s "https://mail.example.com/api/agent/mails/90/attachments?include_base64=true" \
-  -H "Authorization: Bearer <API_KEY>"
-
-# 3) 按索引 (0, 1, ...) 流式下载原始二进制附件文件（支持中文文件名 RFC5987 编码）
+# 2) 按索引 (0, 1, ...) 流式下载原始二进制附件
 curl -sL -OJ "https://mail.example.com/api/agent/mails/90/attachments/0" \
   -H "Authorization: Bearer <API_KEY>"
 ```
 
-### 外部智能体拉取邮件（含附件）并推送到 Telegram 示例
-
-```python
-import httpx
-
-PRISM_URL = "https://mail.example.com"
-PRISM_KEY = "pm_live_your_api_key_here"
-TG_TOKEN = "123456:ABC-DEF..."
-TG_CHAT_ID = "YOUR_TELEGRAM_CHAT_ID"
-
-headers = {"Authorization": f"Bearer {PRISM_KEY}"}
-with httpx.Client(timeout=30) as client:
-    resp = client.get(f"{PRISM_URL}/api/agent/mails", params={"unread_only": "true", "mark_read": "true"}, headers=headers)
-    for mail in resp.json().get("items", []):
-        text_msg = (
-            f"📬 新邮件 · {mail['mailbox_address']}\n"
-            f"发件人: {mail['sender']}\n"
-            f"主题: {mail['subject']}\n"
-            f"{('验证码: ' + mail['verification_code'] + chr(10)) if mail.get('verification_code') else ''}\n"
-            f"{(mail.get('body_text') or '')[:800]}"
-        )
-        client.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data={"chat_id": TG_CHAT_ID, "text": text_msg})
-
-        for att in mail.get("attachments") or []:
-            att_resp = client.get(f"{PRISM_URL}{att['agent_download_url']}", headers=headers)
-            att_resp.raise_for_status()
-            client.post(
-                f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument",
-                data={"chat_id": TG_CHAT_ID, "caption": f"📎 {mail['subject']} - {att['name']}"},
-                files={"document": (att["name"], att_resp.content, att.get("content_type") or "application/octet-stream")},
-            )
-```
-
----
-
-## 4. Agent 自动发信与回信（支持携带附件） (`POST /api/agent/send` & `POST /api/agent/reply`)
+### 3.6 枚举与开通邮箱 (`GET /api/agent/mailboxes` & `POST /api/agent/mailboxes`)
 
 ```bash
-# 直接指定发件地址发信（可选通过 attachments 传入 Base64 附件；若发件邮箱不存在会自动创建）
-curl -s -X POST "https://mail.example.com/api/agent/send" \
-  -H "Authorization: Bearer <API_KEY>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "from_address": "agent@example.com",
-    "to": "user@example.org",
-    "subject": "Task Completed",
-    "text": "Here is the automated report...",
-    "attachments": [
-      {
-        "filename": "report.txt",
-        "content_base64": "SGVsbG8gUHJpc21NYWlsIQ==",
-        "content_type": "text/plain"
-      }
-    ]
-  }'
+# 列出所有允许访问的邮箱及未读数
+curl -s -H "Authorization: Bearer <API_KEY>" \
+  "https://mail.example.com/api/agent/mailboxes"
 
-# 针对指定 mail_id 直接回复
-curl -s -X POST "https://mail.example.com/api/agent/reply" \
-  -H "Authorization: Bearer <API_KEY>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "mail_id": 90,
-    "text": "Received and confirmed."
-  }'
-```
-
----
-
-## 5. Agent 一键开通与枚举邮箱 (`GET /api/agent/mailboxes` & `POST /api/agent/mailboxes`)
-
-```bash
-# 列出所有邮箱及未读数
-curl -s -H "Authorization: Bearer <API_KEY>" "https://mail.example.com/api/agent/mailboxes"
-
-# 一键开通新邮箱（自动写入 SQLite + /var/vmail + Postfix vmailbox + Dovecot users）
+# 一键开通自有域名新邮箱（需 allow_provision=true）
 curl -s -X POST "https://mail.example.com/api/agent/mailboxes" \
   -H "Authorization: Bearer <API_KEY>" \
   -H "Content-Type: application/json" \
@@ -193,12 +190,38 @@ curl -s -X POST "https://mail.example.com/api/agent/mailboxes" \
   }'
 ```
 
----
+### 3.7 脚本直发与回复 (`POST /api/agent/send` & `POST /api/agent/reply`)
 
-## 6. 第三方外部邮箱（Gmail / QQ / 163 / Outlook / 自定义 IMAP+SMTP）收发互通
+> 默认禁用（`allow_send=false`），仅建议在受信任的自动化脚本中显式开启；调用 `POST /api/agent/send` 时建议始终传 `"auto_create_mailbox": false`，避免地址拼写错误误开新邮箱。
 
-外部邮箱接入后，**收信（IMAP 自动轮询 + 实时同步）**与**发信（外部 SMTP 透传）**对所有 `/api/agent/*` 接口完全透明：
-- 查询外部邮箱验证码：`GET /api/agent/code?address=yourname@gmail.com` 或 `123456@qq.com`
-- 用外部邮箱发信：`POST /api/agent/send` 传入 `"from_address": "yourname@gmail.com"`（自动走 `smtp.gmail.com:465` / `smtp.qq.com:465`）
-- 通过 API 绑定外部邮箱：`POST /api/external-mailboxes`
-- 立即触发某个外部邮箱同步：`POST /api/external-mailboxes/{mailbox_id}/sync`
+```bash
+# 直接发信（需 allow_send=true）
+curl -s -X POST "https://mail.example.com/api/agent/send" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "from_address": "agent@example.com",
+    "to": "user@example.org",
+    "subject": "Task Completed",
+    "text": "Here is the automated report...",
+    "auto_create_mailbox": false
+  }'
+
+# 回复指定邮件（需 allow_send=true）
+curl -s -X POST "https://mail.example.com/api/agent/reply" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "mail_id": 90,
+    "text": "Received and confirmed."
+  }'
+```
+
+### 3.8 外部邮箱同步 (`POST /api/external-mailboxes/{mailbox_id}/sync`)
+
+第三方外部邮箱（Gmail / QQ / 163 / iCloud / 自定义 IMAP+SMTP）请在 Web 工作台管理端绑定；绑定后，所有 MCP 工具与 `/api/agent/*` 接口透明收发，亦可通过 API 触发单箱同步（需 `allow_sync=true`）：
+
+```bash
+curl -s -X POST "https://mail.example.com/api/external-mailboxes/12/sync" \
+  -H "Authorization: Bearer <API_KEY>"
+```

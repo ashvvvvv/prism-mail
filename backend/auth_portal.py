@@ -1,25 +1,37 @@
 import base64
 from collections import OrderedDict
+from contextvars import ContextVar
 import hashlib
 import hmac
 import sqlite3
 import json
 import os
+import re
 import secrets
 import threading
 import time
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from database import DATA_DIR, SessionLocal, User
 from login_themes import render_login_for_edition
 from wordmark_assets import FAVICONS_BY_EDITION
 
 COOKIE_NAME = "prism_session"
+MCP_PATH_PREFIX = "/mcp"
+MCP_CURRENT_USER_ID: ContextVar[Optional[int]] = ContextVar("prism_mcp_current_user_id", default=None)
+DEFAULT_AGENT_POLICY: dict[str, Any] = {
+    "allow_send": False,
+    "allow_provision": False,
+    "allow_triage": True,
+    "allow_sync": True,
+    "allowed_addresses": [],
+}
 PBKDF2_ITERATIONS = 260_000
 VALID_EDITIONS = ("v2", "apple", "editorial")
 VALID_COLOR_MODES = ("light", "dark", "system")
@@ -490,14 +502,109 @@ def _is_origin_allowed(origin: str, request: Request) -> bool:
     return True
 
 
+def _normalize_origin_value(raw: str) -> Optional[str]:
+    val = (raw or "").strip()
+    if not val or val.lower() == "null":
+        return None
+    if any(ord(c) <= 0x20 or ord(c) >= 0x7F for c in val):
+        return None
+    norm = val.rstrip("/")
+    parsed = urlsplit(norm)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    if parsed.path or parsed.query or parsed.fragment or "@" in parsed.netloc:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    host_fmt = f"[{host}]" if ":" in host else host
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    return f"{scheme}://{host_fmt}:{port}" if port is not None else f"{scheme}://{host_fmt}"
+
+
+def _allowed_mcp_public_origins() -> set[str]:
+    allowed: set[str] = set()
+    for raw in os.environ.get("PRISM_PUBLIC_ORIGIN", "").split(","):
+        norm = _normalize_origin_value(raw)
+        if norm:
+            allowed.add(norm)
+    return allowed
+
+
+def _is_mcp_path(path: str) -> bool:
+    return path == MCP_PATH_PREFIX or path.startswith(MCP_PATH_PREFIX + "/")
+
+
+def _is_mcp_origin_allowed(origin: str) -> bool:
+    norm = _normalize_origin_value(origin)
+    if not norm:
+        return False
+    if norm in _allowed_mcp_public_origins():
+        return True
+    parsed = urlsplit(norm)
+    if parsed.scheme == "http" and (parsed.hostname or "").lower() in ("localhost", "127.0.0.1", "::1"):
+        return True
+    return False
+
+
+def _parse_host_header(raw_host: str) -> Optional[Tuple[str, Optional[int]]]:
+    val = (raw_host or "").strip()
+    if not val or any(ord(c) <= 0x20 or ord(c) >= 0x7F for c in val):
+        return None
+    if any(bad in val for bad in ("/", "\\", "@", "?", "#")):
+        return None
+    try:
+        parsed = urlsplit(f"http://{val}")
+        port = parsed.port
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    return host, port
+
+
+def _is_mcp_host_allowed(request: Request) -> bool:
+    host_hdr = request.headers.get("host", "").strip()
+    if not host_hdr:
+        return False
+    parsed_host = _parse_host_header(host_hdr)
+    if not parsed_host:
+        return False
+    req_host, req_port = parsed_host
+    public_origins = _allowed_mcp_public_origins()
+    if not public_origins:
+        return True
+    if req_host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    peer = request.client.host if request.client and request.client.host else ""
+    if req_host == "testserver" and peer == "testclient":
+        return True
+    for pub in public_origins:
+        p = urlsplit(pub)
+        pub_host = (p.hostname or "").lower()
+        pub_port = p.port
+        if req_host == pub_host and (pub_port is None or req_port is None or req_port == pub_port):
+            return True
+    return False
+
+
 def _is_api_key_path_allowed(path: str, method: str) -> bool:
     if path == "/api/agent" or path.startswith("/api/agent/"):
         return True
     if method == "POST":
-        if path == "/api/external-mailboxes":
-            return True
-        if path.startswith("/api/external-mailboxes/") and path.endswith("/sync"):
-            return True
+        prefix = "/api/external-mailboxes/"
+        suffix = "/sync"
+        if path.startswith(prefix) and path.endswith(suffix):
+            mb_seg = path[len(prefix):-len(suffix)]
+            if mb_seg.isascii() and mb_seg.isdigit():
+                return True
     if path in ("/docs", "/openapi.json", "/redoc") or path.startswith("/docs/"):
         return True
     return False
@@ -507,6 +614,8 @@ def _apply_security_headers(response, path: str) -> None:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    if _is_mcp_path(path):
+        response.headers.setdefault("Cache-Control", "no-store")
     if "Content-Security-Policy" not in response.headers:
         if (
             path == "/v2"
@@ -534,6 +643,46 @@ def _apply_security_headers(response, path: str) -> None:
             )
 
 
+def _extract_strict_bearer_token(request: Request) -> str:
+    """Extract strictly Authorization: Bearer <token> (ignores X-API-Key and cookies)."""
+    auth = request.headers.get("authorization", "").strip()
+    if len(auth) > 7 and auth[:7].lower() == "bearer ":
+        return auth[7:].strip()
+    return ""
+
+
+def _authenticate_mcp_bearer(token: str) -> Optional[int]:
+    if not token:
+        return None
+    with SessionLocal() as db:
+        user = db.query(User).order_by(User.id.asc()).first()
+        if not user or not user.password_hash or not user.api_key:
+            return None
+        if hmac.compare_digest(token, user.api_key):
+            return int(user.id)
+        return None
+
+
+def get_authenticated_agent_user_id(request: Optional[Request] = None) -> Optional[int]:
+    if request is not None:
+        uid = getattr(request.state, "api_key_user_id", None)
+        if uid is not None:
+            return int(uid)
+    return MCP_CURRENT_USER_ID.get()
+
+
+def get_authenticated_agent_user(request: Optional[Request] = None) -> Optional[User]:
+    uid = get_authenticated_agent_user_id(request)
+    if uid is None:
+        return None
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.id == uid).first()
+        if user is not None:
+            _ = (user.id, user.username, user.email, user.settings_json, user.api_key)
+            db.expunge(user)
+        return user
+
+
 def _extract_bearer_or_api_key(request: Request) -> str:
     auth = request.headers.get("authorization", "").strip()
     if auth.lower().startswith("bearer "):
@@ -552,6 +701,7 @@ def check_request_auth(request: Request) -> Tuple[bool, str]:
 
         token_hdr = _extract_bearer_or_api_key(request)
         if token_hdr and user.api_key and hmac.compare_digest(token_hdr, user.api_key):
+            request.state.api_key_user_id = int(user.id)
             return True, "api_key"
 
         cookie_val = request.cookies.get(COOKIE_NAME)
@@ -597,19 +747,82 @@ class UiSettingsPayload(BaseModel):
     variant: Optional[str] = Field(None)
 
 
-def get_agent_policy() -> dict:
-    with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
-        raw = (user.settings or {}) if user else {}
-        policy = raw.get("agent_policy")
-        if not isinstance(policy, dict):
-            return {"allow_send": True, "allow_sync": True, "allowed_addresses": []}
-        allowed = policy.get("allowed_addresses")
+def _coerce_policy_bool(val: Any, default: bool) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off", ""):
+            return False
+    return bool(val)
+
+
+def normalize_agent_policy(raw: Any) -> dict[str, Any]:
+    """Normalize agent_policy dict with fail-closed defaults for send/provision."""
+    if not isinstance(raw, dict):
         return {
-            "allow_send": bool(policy.get("allow_send", True)),
-            "allow_sync": bool(policy.get("allow_sync", True)),
-            "allowed_addresses": [str(a).strip().lower() for a in allowed if str(a).strip()] if isinstance(allowed, list) else [],
+            "allow_send": DEFAULT_AGENT_POLICY["allow_send"],
+            "allow_provision": DEFAULT_AGENT_POLICY["allow_provision"],
+            "allow_triage": DEFAULT_AGENT_POLICY["allow_triage"],
+            "allow_sync": DEFAULT_AGENT_POLICY["allow_sync"],
+            "allowed_addresses": [],
         }
+
+    raw_allowed = raw.get("allowed_addresses")
+    if isinstance(raw_allowed, str):
+        candidates = re.split(r"[\r\n,;]+", raw_allowed)
+    elif isinstance(raw_allowed, (list, tuple, set)):
+        candidates = [str(a) for a in raw_allowed]
+    else:
+        candidates = []
+
+    allowed_clean: list[str] = []
+    seen_addrs: set[str] = set()
+    for entry in candidates:
+        addr = entry.strip().lower()
+        if addr and addr not in seen_addrs:
+            seen_addrs.add(addr)
+            allowed_clean.append(addr)
+
+    return {
+        "allow_send": _coerce_policy_bool(raw.get("allow_send"), DEFAULT_AGENT_POLICY["allow_send"]),
+        "allow_provision": _coerce_policy_bool(raw.get("allow_provision"), DEFAULT_AGENT_POLICY["allow_provision"]),
+        "allow_triage": _coerce_policy_bool(raw.get("allow_triage"), DEFAULT_AGENT_POLICY["allow_triage"]),
+        "allow_sync": _coerce_policy_bool(raw.get("allow_sync"), DEFAULT_AGENT_POLICY["allow_sync"]),
+        "allowed_addresses": allowed_clean,
+    }
+
+
+def get_agent_policy(user_id: Optional[int] = None) -> dict[str, Any]:
+    with SessionLocal() as db:
+        if user_id is not None:
+            user = db.query(User).filter(User.id == user_id).first()
+        else:
+            user = db.query(User).order_by(User.id.asc()).first()
+        raw = (user.settings or {}) if user else {}
+        return normalize_agent_policy(raw.get("agent_policy"))
+
+
+def update_agent_policy(policy_raw: dict[str, Any], user_id: Optional[int] = None) -> dict[str, Any]:
+    normalized = normalize_agent_policy(policy_raw)
+    with SessionLocal() as db:
+        if user_id is not None:
+            user = db.query(User).filter(User.id == user_id).first()
+        else:
+            user = db.query(User).order_by(User.id.asc()).first()
+        if not user:
+            return normalized
+        cfg = dict(user.settings or {})
+        cfg["agent_policy"] = normalized
+        user.settings = cfg
+        db.commit()
+        return normalized
 
 
 ACCOUNT_HTML = """<!DOCTYPE html>
@@ -631,7 +844,7 @@ ACCOUNT_HTML = """<!DOCTYPE html>
       justify-content: center;
       -webkit-font-smoothing: antialiased;
     }
-    .wrap { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 20px; }
+    .wrap { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 20px; }
     .topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
     .back-links { display: flex; gap: 8px; flex-wrap: wrap; }
     .pill {
@@ -649,33 +862,97 @@ ACCOUNT_HTML = """<!DOCTYPE html>
     }
     h1 { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
     h2 { font-size: 15.5px; font-weight: 600; margin-bottom: 6px; color: #fafafa; }
+    h3 { font-size: 13.5px; font-weight: 600; color: #fafafa; }
     .desc { font-size: 12.5px; color: #a1a1aa; margin-bottom: 18px; line-height: 1.6; }
     .grid { display: grid; gap: 14px; }
     label { display: block; font-size: 12px; font-weight: 500; color: #d4d4d8; margin-bottom: 5px; }
-    input {
-      width: 100%; height: 40px; padding: 0 13px; border-radius: 10px;
+    input[type="text"], input[type="password"], textarea {
+      width: 100%; padding: 0 13px; border-radius: 10px;
       border: 1px solid rgba(255,255,255,0.12); background: #09090b;
       color: #fafafa; font-size: 13.5px; outline: none;
     }
-    input:focus { border-color: #3b82f6; }
+    input[type="text"], input[type="password"] { height: 40px; }
+    textarea {
+      min-height: 76px; padding: 10px 13px; resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5;
+    }
+    input:focus, textarea:focus { border-color: #3b82f6; }
     .btn {
       height: 38px; padding: 0 18px; border-radius: 10px; border: none;
       background: #f4f4f5; color: #09090b;
-      font-size: 13px; font-weight: 600; cursor: pointer;
+      font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
+    .btn:hover { background: #ffffff; }
     .btn-outline {
       height: 38px; padding: 0 14px; border-radius: 10px;
       border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.04);
-      color: #e4e4e7; font-size: 12.5px; font-weight: 500; cursor: pointer;
+      color: #e4e4e7; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
     }
-    .key-row { display: flex; gap: 8px; align-items: center; }
+    .btn-outline:hover { background: rgba(255,255,255,0.10); border-color: rgba(255,255,255,0.28); }
+    .btn-sm { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+    .key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .key-row input { flex: 1 1 240px; }
     .code-box {
       margin-top: 12px; padding: 12px 14px; border-radius: 11px;
       background: #09090b; border: 1px solid rgba(255,255,255,0.08);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px; color: #93c5fd; overflow-x: auto; line-height: 1.55;
+      white-space: pre;
     }
     .msg { margin-top: 12px; font-size: 12.5px; font-weight: 500; display: none; }
+    .mcp-drawer {
+      margin-top: 18px; padding-top: 18px;
+      border-top: 1px solid rgba(255,255,255,0.08);
+    }
+    .mcp-header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .mcp-sub { font-size: 12px; color: #a1a1aa; margin-top: 2px; }
+    .mcp-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .mcp-tab {
+      padding: 6px 11px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.11); background: rgba(255,255,255,0.03);
+      color: #a1a1aa; font-size: 12px; font-weight: 500; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .mcp-tab:hover { color: #fafafa; border-color: rgba(255,255,255,0.24); }
+    .mcp-tab.active {
+      background: rgba(59,130,246,0.18); border-color: rgba(96,165,250,0.55);
+      color: #dbeafe;
+    }
+    .mcp-hint { font-size: 11.5px; color: #a1a1aa; margin-top: 8px; line-height: 1.5; }
+    .policy-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .policy-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 12px 14px; border-radius: 12px;
+      background: #09090b; border: 1px solid rgba(255,255,255,0.08);
+    }
+    .policy-item.warn { border-color: rgba(244,63,94,0.25); }
+    .policy-meta { display: flex; flex-direction: column; gap: 3px; }
+    .policy-title { font-size: 13px; font-weight: 600; color: #fafafa; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .policy-desc { font-size: 12px; color: #a1a1aa; line-height: 1.5; }
+    .badge {
+      font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+      background: rgba(59,130,246,0.15); color: #93c5fd;
+    }
+    .badge-warn { background: rgba(244,63,94,0.16); color: #fda4af; }
+    .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; margin: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0;
+      background: rgba(255,255,255,0.14); border-radius: 999px;
+      transition: background 0.18s ease;
+    }
+    .slider::before {
+      content: ""; position: absolute; height: 18px; width: 18px;
+      left: 3px; top: 3px; border-radius: 50%;
+      background: #f4f4f5; transition: transform 0.18s ease;
+    }
+    .switch input:checked + .slider { background: #3b82f6; }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .switch.warn input:checked + .slider { background: #e11d48; }
+    .switch input:focus-visible + .slider { outline: 2px solid #93c5fd; outline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -683,7 +960,7 @@ ACCOUNT_HTML = """<!DOCTYPE html>
     <div class="topbar">
       <div>
         <h1>账户安全</h1>
-        <p style="font-size:12.5px;color:#a1a1aa;margin-top:4px;">管理登录凭据与 API 密钥</p>
+        <p style="font-size:12.5px;color:#a1a1aa;margin-top:4px;">管理登录凭据、API 密钥与 AI Agent MCP 权限</p>
       </div>
       <div class="back-links">
         <a class="pill" href="/">← 返回邮局</a>
@@ -717,22 +994,209 @@ ACCOUNT_HTML = """<!DOCTYPE html>
 
     <div class="panel">
       <h2>API 密钥</h2>
-      <p class="desc">调用自动化接口时，请在请求头中携带此 Bearer 密钥。默认脱敏显示，可验证密码查看或直接重置。</p>
+      <p class="desc">调用 MCP (/mcp) 或自动化 REST 接口时，请在请求头携带此 Bearer 密钥。默认脱敏显示，可验证密码查看或直接重置。</p>
       <div class="key-row">
         <input type="text" id="apiKeyInput" readonly style="font-family:monospace;" />
         <button type="button" class="btn" id="copyKeyBtn">复制</button>
         <button type="button" class="btn-outline" id="revealKeyBtn">查看</button>
         <button type="button" class="btn-outline" id="rotateKeyBtn">重置</button>
       </div>
-      <pre class="code-box" id="curlPreview">curl -s -H "Authorization: Bearer YOUR_KEY" "https://mail.example.com/api/agent/code?address=admin@example.com"</pre>
+      <pre class="code-box" id="curlPreview">curl -s -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" "https://mail.example.com/api/agent/code?address=admin@example.com"</pre>
       <div id="keyMsg" class="msg"></div>
+
+      <div class="mcp-drawer">
+        <div class="mcp-header">
+          <div>
+            <h3>60 秒接入 AI Agent（MCP）</h3>
+            <p class="mcp-sub">原生 Remote Streamable HTTP 端点，复制下方配置即可接入任意支持 MCP 的客户端。</p>
+          </div>
+          <button type="button" class="btn-outline btn-sm" id="copyMcpBtn">复制配置</button>
+        </div>
+        <div class="mcp-tabs" id="mcpTabs" role="tablist">
+          <button type="button" class="mcp-tab active" data-tab="claude-code">Claude Code</button>
+          <button type="button" class="mcp-tab" data-tab="cursor">Cursor</button>
+          <button type="button" class="mcp-tab" data-tab="antigravity">Antigravity</button>
+          <button type="button" class="mcp-tab" data-tab="gui">Cherry / Dify / n8n</button>
+          <button type="button" class="mcp-tab" data-tab="openclaw">OpenClaw / Hermes</button>
+          <button type="button" class="mcp-tab" data-tab="claude-desktop">Claude Desktop</button>
+        </div>
+        <pre class="code-box" id="mcpSnippet"></pre>
+        <p class="mcp-hint" id="mcpHint"></p>
+        <div id="mcpMsg" class="msg"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>AI Agent 权限策略</h2>
+      <p class="desc">细粒度控制 Bearer API Key 通过 MCP 与 /api/agent/* 访问邮局时的能力边界。默认关闭外发与开箱，推荐仅开放整理与草稿。</p>
+      <form id="policyForm" class="grid">
+        <div class="policy-list">
+          <div class="policy-item">
+            <div class="policy-meta">
+              <div class="policy-title">整理邮件与创建草稿 <span class="badge">allow_triage</span></div>
+              <div class="policy-desc">允许标记已读、归档、加标签、写摘要以及在草稿箱创建待审草稿（不触发真实外发）。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="polAllowTriage" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="policy-item">
+            <div class="policy-meta">
+              <div class="policy-title">触发外部邮箱同步 <span class="badge">allow_sync</span></div>
+              <div class="policy-desc">允许在等待验证码或检索邮件时触发已接入外部 IMAP 邮箱的定向实时同步。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="polAllowSync" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="policy-item">
+            <div class="policy-meta">
+              <div class="policy-title">开通临时别名邮箱 <span class="badge">allow_provision</span></div>
+              <div class="policy-desc">允许 Agent 在自有本地域名下自动创建新别名邮箱（用于注册/验证码隔离，默认关闭）。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="polAllowProvision" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="policy-item warn">
+            <div class="policy-meta">
+              <div class="policy-title">允许直接外发邮件 — 谨慎开启 <span class="badge badge-warn">allow_send</span></div>
+              <div class="policy-desc">允许 REST /api/agent/send 与 /reply 直接通过 SMTP 外发邮件（存在提示词注入外泄风险；MCP 默认仅写草稿箱）。</div>
+            </div>
+            <label class="switch warn">
+              <input type="checkbox" id="polAllowSend" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div>
+          <label for="polAllowedAddresses">允许访问的邮箱白名单（逗号或换行分隔，留空表示不限制邮箱）</label>
+          <textarea id="polAllowedAddresses" placeholder="verify@example.com&#10;bot@example.com"></textarea>
+        </div>
+
+        <div>
+          <button type="submit" class="btn" id="savePolicyBtn">保存 Agent 策略</button>
+          <div id="policyMsg" class="msg"></div>
+        </div>
+      </form>
     </div>
   </div>
 
   <script>
     let currentEmail = 'admin@example.com';
+    let currentKeyValue = '';
     let keyRevealed = false;
+    let activeMcpTab = 'claude-code';
     const CSRF_HDR = { 'X-Requested-With': 'PrismMail' };
+
+    const MCP_HINTS = {
+      'claude-code': '在终端执行上述命令即可注册 Streamable HTTP MCP 服务；建议搭配仓库内 skills/prism-mail/SKILL.md 使用。',
+      'cursor': '粘贴至项目根目录 .cursor/mcp.json 或全局 ~/.cursor/mcp.json 后重载 Cursor 生效。',
+      'antigravity': '粘贴至 Antigravity 的 mcp_config.json（使用 serverUrl + headers 直连原生 /mcp）。',
+      'gui': '在 Cherry Studio / Dify / n8n 的 MCP 设置中选择 Streamable HTTP，按以上字段填入端点与认证头即可。',
+      'openclaw': '将上述 MCP 配置加入 OpenClaw / Hermes 配置，并加载 skills/prism-mail/SKILL.md 工作流指引。',
+      'claude-desktop': '粘贴至 claude_desktop_config.json；通过 mcp-remote 桥接本地或自建域名的 /mcp 端点。'
+    };
+
+    function buildMcpSnippet(tabId) {
+      const mcpUrl = `${window.location.origin}/mcp`;
+      const token = keyRevealed && currentKeyValue ? currentKeyValue : '<YOUR_API_KEY>';
+      if (tabId === 'claude-code') {
+        return `claude mcp add --transport http prism-mail "${mcpUrl}" \\\\` + '\\n' + `  --header "Authorization: Bearer ${token}"`;
+      }
+      if (tabId === 'cursor') {
+        return JSON.stringify({
+          mcpServers: {
+            'prism-mail': {
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${token}` }
+            }
+          }
+        }, null, 2);
+      }
+      if (tabId === 'antigravity') {
+        return JSON.stringify({
+          mcpServers: {
+            'prism-mail': {
+              serverUrl: mcpUrl,
+              headers: { Authorization: `Bearer ${token}` }
+            }
+          }
+        }, null, 2);
+      }
+      if (tabId === 'gui') {
+        return [
+          'Transport / 传输类型: Streamable HTTP',
+          `Endpoint URL:        ${mcpUrl}`,
+          'Header Name:         Authorization',
+          `Header Value:        Bearer ${token}`
+        ].join('\\n');
+      }
+      if (tabId === 'openclaw') {
+        return JSON.stringify({
+          mcpServers: {
+            'prism-mail': {
+              transport: 'streamable-http',
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${token}` }
+            }
+          }
+        }, null, 2);
+      }
+      return JSON.stringify({
+        mcpServers: {
+          'prism-mail': {
+            command: 'npx',
+            args: [
+              '-y',
+              'mcp-remote',
+              mcpUrl,
+              '--transport',
+              'http-only',
+              '--header',
+              `Authorization:Bearer ${token}`
+            ]
+          }
+        }
+      }, null, 2);
+    }
+
+    function renderMcpDrawer() {
+      document.getElementById('mcpSnippet').textContent = buildMcpSnippet(activeMcpTab);
+      document.getElementById('mcpHint').textContent = MCP_HINTS[activeMcpTab] || '';
+      const tabs = document.querySelectorAll('#mcpTabs .mcp-tab');
+      tabs.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === activeMcpTab);
+      });
+    }
+
+    function applyPolicyToForm(pol) {
+      const safePol = (pol && typeof pol === 'object') ? pol : {};
+      document.getElementById('polAllowTriage').checked = safePol.allow_triage !== undefined ? Boolean(safePol.allow_triage) : true;
+      document.getElementById('polAllowSync').checked = safePol.allow_sync !== undefined ? Boolean(safePol.allow_sync) : true;
+      document.getElementById('polAllowProvision').checked = Boolean(safePol.allow_provision);
+      document.getElementById('polAllowSend').checked = Boolean(safePol.allow_send);
+      const addrs = Array.isArray(safePol.allowed_addresses) ? safePol.allowed_addresses : [];
+      document.getElementById('polAllowedAddresses').value = addrs.join('\\n');
+    }
+
+    async function loadAgentPolicy() {
+      try {
+        const res = await fetch('/api/user/settings', { headers: CSRF_HDR });
+        if (!res.ok) return;
+        const d = await res.json();
+        const pol = d && d.settings ? d.settings.agent_policy : null;
+        applyPolicyToForm(pol);
+      } catch (_) {}
+    }
+
     async function loadMe() {
       const res = await fetch('/api/auth/me', { headers: CSRF_HDR });
       if (res.status === 401) { window.location.href = '/login?next=/account'; return; }
@@ -740,28 +1204,52 @@ ACCOUNT_HTML = """<!DOCTYPE html>
       document.getElementById('accUser').value = d.username;
       if (d.email) currentEmail = d.email;
       setKey(d.api_key || d.api_key_masked || '', Boolean(d.api_key));
+      if (d.agent_policy) applyPolicyToForm(d.agent_policy);
     }
+
     function setKey(k, revealed) {
       keyRevealed = Boolean(revealed);
-      document.getElementById('apiKeyInput').value = k;
-      const previewVal = revealed ? k : 'YOUR_API_KEY';
+      currentKeyValue = k || '';
+      document.getElementById('apiKeyInput').value = currentKeyValue;
+      const previewVal = keyRevealed ? currentKeyValue : '<YOUR_API_KEY>';
       document.getElementById('curlPreview').textContent =
         `curl -s -H "Authorization: Bearer ${previewVal}" "${window.location.origin}/api/agent/code?address=${currentEmail}"`;
+      renderMcpDrawer();
     }
+
     function formatErr(detail, fallback) {
       if (typeof detail === 'string' && detail) return detail;
       if (Array.isArray(detail) && detail.length) return detail[0]?.msg || fallback;
       return fallback;
     }
+
     function flash(el, text, ok) {
       el.style.display = 'block';
       el.style.color = ok ? '#34d399' : '#fb7185';
       el.textContent = text;
     }
+
+    document.getElementById('mcpTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mcp-tab');
+      if (!btn || !btn.dataset.tab) return;
+      activeMcpTab = btn.dataset.tab;
+      renderMcpDrawer();
+    });
+
+    document.getElementById('copyMcpBtn').addEventListener('click', async () => {
+      const text = document.getElementById('mcpSnippet').textContent || '';
+      await navigator.clipboard.writeText(text);
+      const note = keyRevealed
+        ? '✓ 已复制含完整 API Key 的 MCP 配置'
+        : '✓ 已复制 MCP 配置模板（请点击「查看」解锁密钥或手动替换 <YOUR_API_KEY>）';
+      flash(document.getElementById('mcpMsg'), note, true);
+    });
+
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       await fetch('/api/auth/logout', { method: 'POST', headers: CSRF_HDR });
       window.location.href = '/login';
     });
+
     document.getElementById('pwForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const msg = document.getElementById('pwMsg');
@@ -780,6 +1268,7 @@ ACCOUNT_HTML = """<!DOCTYPE html>
       document.getElementById('newPw').value = '';
       flash(msg, '✓ 密码已更新，其他设备旧会话已强制失效！', true);
     });
+
     document.getElementById('copyKeyBtn').addEventListener('click', async () => {
       if (!keyRevealed) {
         flash(document.getElementById('keyMsg'), '密钥当前处于脱敏状态，请先点击「查看」验证密码或点击「重置」生成新密钥', false);
@@ -788,6 +1277,7 @@ ACCOUNT_HTML = """<!DOCTYPE html>
       await navigator.clipboard.writeText(document.getElementById('apiKeyInput').value);
       flash(document.getElementById('keyMsg'), '✓ 已复制 API Key 到剪贴板', true);
     });
+
     document.getElementById('revealKeyBtn').addEventListener('click', async () => {
       const pw = prompt('请输入当前登录密码以查看完整 API Key：');
       if (!pw) return;
@@ -799,18 +1289,53 @@ ACCOUNT_HTML = """<!DOCTYPE html>
       const d = await res.json();
       if (!res.ok) { flash(document.getElementById('keyMsg'), d.detail || '密码验证失败', false); return; }
       setKey(d.api_key, true);
-      flash(document.getElementById('keyMsg'), '✓ 已解锁完整 API Key 显示', true);
+      flash(document.getElementById('keyMsg'), '✓ 已解锁完整 API Key 显示（下方 MCP 配置已同步填充）', true);
     });
+
     document.getElementById('rotateKeyBtn').addEventListener('click', async () => {
       if (!confirm('确定重置 API Key 吗？旧密钥将立即失效。')) return;
       const res = await fetch('/api/auth/rotate-api-key', { method: 'POST', headers: CSRF_HDR });
       const d = await res.json();
       if (res.ok) {
         setKey(d.api_key, true);
-        flash(document.getElementById('keyMsg'), '✓ 已生成新 API Key，旧密钥已作废', true);
+        flash(document.getElementById('keyMsg'), '✓ 已生成新 API Key，旧密钥已作废（下方 MCP 配置已同步更新）', true);
       }
     });
+
+    document.getElementById('policyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('policyMsg');
+      const rawAddrs = document.getElementById('polAllowedAddresses').value || '';
+      const seen = new Set();
+      const allowedAddresses = [];
+      for (const part of rawAddrs.split(/[\\r\\n,;]+/)) {
+        const clean = part.trim().toLowerCase();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          allowedAddresses.push(clean);
+        }
+      }
+      const policyPayload = {
+        allow_triage: document.getElementById('polAllowTriage').checked,
+        allow_provision: document.getElementById('polAllowProvision').checked,
+        allow_sync: document.getElementById('polAllowSync').checked,
+        allow_send: document.getElementById('polAllowSend').checked,
+        allowed_addresses: allowedAddresses
+      };
+      const res = await fetch('/api/user/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...CSRF_HDR },
+        body: JSON.stringify({ settings: { agent_policy: policyPayload } })
+      });
+      const d = await res.json();
+      if (!res.ok) { flash(msg, formatErr(d.detail, '保存策略失败'), false); return; }
+      document.getElementById('polAllowedAddresses').value = allowedAddresses.join('\\n');
+      flash(msg, '✓ AI Agent 权限策略已保存并立即生效', true);
+    });
+
+    renderMcpDrawer();
     loadMe();
+    loadAgentPolicy();
   </script>
 </body>
 </html>
@@ -874,10 +1399,61 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
     async def auth_gate_middleware(request: Request, call_next):
         path = request.url.path
         request.state.auth_type = ""
+        request.state.api_key_user_id = None
 
         async def _finish(resp):
             _apply_security_headers(resp, path)
             return resp
+
+        if _is_mcp_path(path):
+            origin_hdr = request.headers.get("origin")
+            if origin_hdr is not None:
+                if not _is_mcp_origin_allowed(origin_hdr):
+                    return await _finish(
+                        JSONResponse(status_code=403, content={"detail": "Forbidden Origin for /mcp"})
+                    )
+            if not _is_mcp_host_allowed(request):
+                return await _finish(
+                    JSONResponse(status_code=403, content={"detail": "Forbidden Host for /mcp"})
+                )
+
+            if request.method == "OPTIONS" and origin_hdr is not None:
+                preflight_resp = Response(
+                    status_code=204,
+                    headers={
+                        "Access-Control-Allow-Origin": origin_hdr.strip(),
+                        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+                        "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+                        "Vary": "Origin",
+                    },
+                )
+                return await _finish(preflight_resp)
+
+            bearer_token = _extract_strict_bearer_token(request)
+            user_id = await run_in_threadpool(_authenticate_mcp_bearer, bearer_token) if bearer_token else None
+            if user_id is None:
+                return await _finish(
+                    JSONResponse(
+                        status_code=401,
+                        content={"detail": "MCP 端点仅接受有效的 Authorization: Bearer <API_KEY> 鉴权"},
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                )
+
+            request.state.auth_type = "api_key"
+            request.state.api_key_user_id = user_id
+            ctx_token = MCP_CURRENT_USER_ID.set(user_id)
+            try:
+                resp = await call_next(request)
+            finally:
+                MCP_CURRENT_USER_ID.reset(ctx_token)
+
+            if "access-control-allow-credentials" in resp.headers:
+                del resp.headers["access-control-allow-credentials"]
+            if origin_hdr is not None:
+                resp.headers["Access-Control-Allow-Origin"] = origin_hdr.strip()
+                resp.headers.setdefault("Vary", "Origin")
+            return await _finish(resp)
 
         if path in PUBLIC_EXACT_PATHS:
             if request.method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -1072,6 +1648,7 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 "api_key_masked": mask_api_key(user.api_key),
                 "ui_edition": edition,
                 "variants": variants,
+                "agent_policy": normalize_agent_policy((user.settings or {}).get("agent_policy")),
             }
 
     @app.post("/api/auth/reveal-api-key", tags=["Auth"])

@@ -4,7 +4,7 @@ import { useMailStore } from '../stores/mail'
 import PrismWordmark from './PrismWordmark.vue'
 import SafeMailHtml from './SafeMailHtml.vue'
 import {
-  Reply, ZoomIn, ZoomOut, Star, Trash2, FileText,
+  Reply, Pencil, ZoomIn, ZoomOut, Star, Trash2, FileText,
   Download, Copy, Check, KeyRound, Sun, Moon, ArrowLeft, Loader2
 } from 'lucide-vue-next'
 
@@ -56,6 +56,7 @@ const parseSender = (raw) => {
 }
 
 const senderInfo = computed(() => parseSender(store.selectedMailDetail?.sender))
+const isDraft = computed(() => store.selectedMailDetail?.folder === 'drafts')
 
 const extractedCode = computed(() => {
   const detail = store.selectedMailDetail
@@ -87,9 +88,34 @@ const copyAddress = async (addr) => {
   } catch {}
 }
 
+const handleEditDraft = () => {
+  const detail = store.selectedMailDetail
+  if (!detail) return
+  let resolvedMailboxId = detail.mailbox_id || null
+  if (!resolvedMailboxId && senderInfo.value.email) {
+    const senderAddr = senderInfo.value.email.toLowerCase()
+    const matched = store.allMailboxes.find(
+      m => String(m.address || '').toLowerCase() === senderAddr
+    )
+    if (matched) resolvedMailboxId = matched.id
+  }
+  store.openCompose({
+    mailboxId: resolvedMailboxId,
+    fromAddress: senderInfo.value.email || '',
+    recipient: detail.recipient || '',
+    subject: detail.subject || '',
+    body: detail.body_text || '',
+    draftMailId: detail.id
+  })
+}
+
 const handleReply = () => {
   const detail = store.selectedMailDetail
   if (!detail) return
+  if (detail.folder === 'drafts') {
+    handleEditDraft()
+    return
+  }
   const replyTo = senderInfo.value.email
   const subj = detail.subject && detail.subject.toLowerCase().startsWith('re:')
     ? detail.subject
@@ -134,6 +160,18 @@ defineExpose({
           </button>
 
           <button
+            v-if="isDraft"
+            type="button"
+            @click="handleEditDraft"
+            class="h-7 px-3 rounded-lg pm-btn-primary text-[12px] font-medium flex items-center gap-1.5 transition"
+            title="继续编辑草稿并发送 (R)"
+          >
+            <Pencil class="w-3.5 h-3.5" />
+            <span>编辑并发送</span>
+          </button>
+
+          <button
+            v-else
             @click="handleReply"
             class="h-7 px-3 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1.5 transition"
           >

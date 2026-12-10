@@ -9,6 +9,7 @@ const selectedMailboxId = ref(null)
 const recipient = ref('')
 const subject = ref('')
 const bodyText = ref('')
+const draftMailId = ref(null)
 const isSending = ref(false)
 const recipientInputRef = ref(null)
 const bodyInputRef = ref(null)
@@ -18,14 +19,23 @@ watch(
   async (isOpen) => {
     if (isOpen) {
       const preset = store.composePreset
+      let presetMailboxId = preset?.mailboxId || null
+      if (!presetMailboxId && preset?.fromAddress) {
+        const targetAddr = String(preset.fromAddress).trim().toLowerCase()
+        const matched = store.allMailboxes.find(
+          m => String(m.address || '').toLowerCase() === targetAddr
+        )
+        if (matched) presetMailboxId = matched.id
+      }
       selectedMailboxId.value =
-        preset?.mailboxId ||
+        presetMailboxId ||
         store.selectedMailboxId ||
         store.allMailboxes[0]?.id ||
         null
       recipient.value = preset?.recipient || ''
       subject.value = preset?.subject || ''
       bodyText.value = preset?.body || ''
+      draftMailId.value = preset?.draftMailId || null
       await nextTick()
       if (preset?.recipient) {
         bodyInputRef.value?.focus()
@@ -33,6 +43,7 @@ watch(
         recipientInputRef.value?.focus()
       }
     } else {
+      draftMailId.value = null
       store.composePreset = null
     }
   }
@@ -58,6 +69,7 @@ const escapeHtml = (str) =>
 const handleSend = async () => {
   if (!recipient.value.trim() || !subject.value.trim() || !selectedMailboxId.value || isSending.value) return
   isSending.value = true
+  const activeDraftId = draftMailId.value
   try {
     await store.sendMail({
       mailbox_id: selectedMailboxId.value,
@@ -66,9 +78,21 @@ const handleSend = async () => {
       body_html: `<div>${escapeHtml(bodyText.value).replace(/\n/g, '<br/>')}</div>`,
       body_text: bodyText.value
     })
+    if (activeDraftId) {
+      try {
+        const res = await fetch(`/api/mails/${activeDraftId}?permanent=true`, { method: 'DELETE' })
+        if (res.ok) {
+          if (store.selectedMail?.id === activeDraftId) {
+            store.closeMail()
+          }
+          await Promise.all([store.fetchMails(), store.fetchCounts()])
+        }
+      } catch {}
+    }
     recipient.value = ''
     subject.value = ''
     bodyText.value = ''
+    draftMailId.value = null
     closeCompose()
   } catch (e) {
     store.notify(`发送失败: ${e.message}`, 'error')
@@ -90,7 +114,7 @@ const handleSend = async () => {
         <!-- Editorial Letterhead -->
         <div class="px-4 sm:px-5 py-3 border-b border-[var(--rule-medium)] bg-[var(--bg-linen)] flex items-center justify-between flex-shrink-0">
           <h3 class="font-serif text-[17px] font-medium text-[var(--ink-primary)] leading-snug">
-            写邮件
+            {{ draftMailId ? '编辑草稿' : '写邮件' }}
           </h3>
           <button
             @click="closeCompose"

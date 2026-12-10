@@ -4,6 +4,7 @@ import { useMailStore } from '../stores/mail'
 import SafeMailHtml from './SafeMailHtml.vue'
 import {
   Reply,
+  Pencil,
   ZoomIn,
   ZoomOut,
   Star,
@@ -59,6 +60,7 @@ const parseSender = (raw) => {
 }
 
 const senderInfo = computed(() => parseSender(store.selectedMailDetail?.sender))
+const isDraft = computed(() => store.selectedMailDetail?.folder === 'drafts')
 
 const stripHtmlTags = (html) => {
   if (!html) return ''
@@ -102,9 +104,34 @@ const copyAddress = async (addr) => {
   } catch {}
 }
 
+const handleEditDraft = () => {
+  const detail = store.selectedMailDetail
+  if (!detail) return
+  let resolvedMailboxId = detail.mailbox_id || null
+  if (!resolvedMailboxId && senderInfo.value.email) {
+    const senderAddr = senderInfo.value.email.toLowerCase()
+    const matched = store.allMailboxes.find(
+      m => String(m.address || '').toLowerCase() === senderAddr
+    )
+    if (matched) resolvedMailboxId = matched.id
+  }
+  store.openCompose({
+    mailboxId: resolvedMailboxId,
+    fromAddress: senderInfo.value.email || '',
+    recipient: detail.recipient || '',
+    subject: detail.subject || '',
+    body: detail.body_text || stripHtmlTags(detail.body_html) || '',
+    draftMailId: detail.id
+  })
+}
+
 const handleReply = () => {
   const detail = store.selectedMailDetail
   if (!detail) return
+  if (detail.folder === 'drafts') {
+    handleEditDraft()
+    return
+  }
   const replyTo = senderInfo.value.email
   const subj = detail.subject && detail.subject.toLowerCase().startsWith('re:')
     ? detail.subject
@@ -216,6 +243,17 @@ defineExpose({
                   <!-- Quick Message Actions -->
                   <div class="flex items-center h-[25px] rounded-[6px] bg-[var(--fill-quaternary)] border border-[var(--separator)] divide-x divide-[var(--separator)] overflow-hidden">
                     <button
+                      v-if="isDraft"
+                      type="button"
+                      @click="handleEditDraft"
+                      class="px-2.5 h-full flex items-center gap-1 text-[11.5px] bg-[var(--apple-blue)] text-white hover:brightness-105 font-medium transition"
+                      title="继续编辑草稿并发送 (R)"
+                    >
+                      <Pencil class="w-3 h-3" />
+                      <span>编辑并发送</span>
+                    </button>
+                    <button
+                      v-else
                       type="button"
                       @click="handleReply"
                       class="px-2 h-full flex items-center gap-1 text-[11.5px] text-[var(--apple-blue)] hover:bg-[var(--fill-hover)] font-medium transition"

@@ -49,10 +49,19 @@ def test_readonly_agent_key_cannot_modify_summary_or_mark_read():
         db.add(msg)
         user = db.query(database.User).first()
         original_settings = dict(user.settings or {})
-        user.settings = {**original_settings, "agent_policy": {"allow_send": False, "allowed_addresses": []}}
+        user.settings = {
+            **original_settings,
+            "agent_policy": {
+                "allow_send": False,
+                "allow_triage": False,
+                "allow_provision": False,
+                "allowed_addresses": [],
+            },
+        }
         db.commit()
         mid = msg.id
     try:
+        # 1. Strict read-only (allow_triage=False, allow_send=False): all mutations denied (403)
         assert api.post(f"/api/agent/mails/{mid}/summary", headers=headers,
                         json={"summary": "Unauthorized edit"}).status_code == 403
         assert api.post(f"/api/agent/mails/{mid}/summary", headers=headers,
@@ -60,10 +69,51 @@ def test_readonly_agent_key_cannot_modify_summary_or_mark_read():
         assert api.get(f"/api/agent/mails/{mid}?mark_read=true", headers=headers).status_code == 403
         assert api.get("/api/agent/mails?mark_read=true", headers=headers).status_code == 403
         assert api.get("/api/agent/code?mark_read=true", headers=headers).status_code == 403
+        assert api.post("/api/agent/triage", headers=headers,
+                        json={"mail_ids": [mid], "is_read": True}).status_code == 403
+        assert api.post("/api/agent/drafts", headers=headers,
+                        json={"to": "someone@example.org", "subject": "No draft", "text": "blocked"}).status_code == 403
         assert api.post(f"/api/agent/mails/{mid}/summary", headers=headers).status_code == 200
         with database.SessionLocal() as db:
             same = db.get(database.Mail, mid)
             assert same.ai_summary is None and same.tags == [] and same.is_read is False
+
+        # 2. Triage enabled with send still disabled (allow_triage=True, allow_send=False):
+        #    summary/mark_read/triage succeed (200), while outbound send remains forbidden (403).
+        with database.SessionLocal() as db:
+            user = db.query(database.User).first()
+            user.settings = {
+                **original_settings,
+                "agent_policy": {
+                    "allow_send": False,
+                    "allow_triage": True,
+                    "allow_provision": False,
+                    "allowed_addresses": [],
+                },
+            }
+            db.commit()
+
+        assert api.post(
+            "/api/agent/send",
+            headers=headers,
+            json={
+                "from_address": "bot@policytest.org",
+                "to": "target@example.net",
+                "subject": "Blocked Send",
+                "text": "should fail",
+            },
+        ).status_code == 403
+        assert api.post(
+            f"/api/agent/mails/{mid}/summary",
+            headers=headers,
+            json={"summary": "Allowed triage summary", "tags": ["triaged"]},
+        ).status_code == 200
+        assert api.get(f"/api/agent/mails/{mid}?mark_read=true", headers=headers).status_code == 200
+        with database.SessionLocal() as db:
+            updated = db.get(database.Mail, mid)
+            assert updated.ai_summary is not None and updated.ai_summary.get("summary") == "Allowed triage summary"
+            assert updated.tags == ["triaged"]
+            assert updated.is_read is True
     finally:
         with database.SessionLocal() as db:
             user = db.query(database.User).first()

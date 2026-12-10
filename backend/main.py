@@ -26,6 +26,7 @@ from urllib.parse import quote, urlsplit
 
 if "ID" not in imaplib.Commands:
     imaplib.Commands["ID"] = ("NONAUTH", "AUTH", "SELECTED")
+import contextlib
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
@@ -36,12 +37,31 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_
+from starlette.routing import Route
 
+from agent_sanitizer import (
+    clean_html_to_visible_text,
+    extract_visible_links,
+    resolve_safe_mail_text,
+    strip_invisible_chars,
+)
 from database import (
     DATA_DIR, SessionLocal, init_db, User, Domain, Mailbox,
     MailboxGroup, MailboxLabel, MailboxLabelMapping, Mail, Tag
 )
-from auth_portal import register_auth_middleware_and_routes, get_active_ui_prefs, get_agent_policy
+from auth_portal import (
+    register_auth_middleware_and_routes,
+    get_active_ui_prefs,
+    get_agent_policy,
+    normalize_agent_policy,
+)
+from mcp_server import (
+    execute_create_draft,
+    execute_triage_mails,
+    mcp_asgi_app,
+    mcp_lifespan_context,
+    write_agent_audit_log,
+)
 
 VMAIL_DIR = os.environ.get("PRISM_VMAIL_DIR", "/var/vmail")
 POSTFIX_VMAILBOX = os.environ.get("PRISM_POSTFIX_VMAILBOX", "/etc/postfix/vmailbox")
@@ -60,10 +80,20 @@ except Exception:
 
 init_db()
 
+
+@contextlib.asynccontextmanager
+async def _app_lifespan(application: FastAPI):
+    _run_initial_local_bootstrap_once()
+    _start_background_imap_daemon_once()
+    async with mcp_lifespan_context():
+        yield
+
+
 app = FastAPI(
     title="PrismMail",
-    description="Multi-domain self-hosted mail workstation, external IMAP/SMTP bridge, and Agent REST API",
-    version="3.1.0"
+    description="Multi-domain self-hosted mail workstation, external IMAP/SMTP bridge, Agent REST API, and Native MCP Server",
+    version="3.1.0",
+    lifespan=_app_lifespan,
 )
 
 register_auth_middleware_and_routes(app)
@@ -74,13 +104,34 @@ _cors_origins = [
     if o.strip()
 ]
 
+
+class _NonMcpCORSMiddleware:
+    """Apply credentialed CORS only to Web/REST routes; strictly exclude `/mcp`."""
+
+    def __init__(self, inner_app, **cors_kwargs):
+        self.raw_app = inner_app
+        self.cors_app = CORSMiddleware(inner_app, **cors_kwargs)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path == "/mcp" or path.startswith("/mcp/"):
+                await self.raw_app(scope, receive, send)
+                return
+        await self.cors_app(scope, receive, send)
+
+
 app.add_middleware(
-    CORSMiddleware,
+    _NonMcpCORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Mount exact `/mcp` and `/mcp/` directly via Starlette Route + raw ASGI app (zero 307 redirect)
+app.router.routes.insert(0, Route("/mcp", endpoint=mcp_asgi_app))
+app.router.routes.insert(1, Route("/mcp/", endpoint=mcp_asgi_app))
 
 def get_db():
     db = SessionLocal()
@@ -209,27 +260,15 @@ class _SafeMailTextExtractor(HTMLParser):
 
 
 def html_to_plain_text(html_content: str) -> str:
-    """Convert raw HTML email body into clean, readable plain text using O(N) HTML parsing."""
-    if not html_content:
-        return ""
-    bounded = html_content[:2_000_000] if len(html_content) > 2_000_000 else html_content
-    parser = _SafeMailTextExtractor()
-    try:
-        parser.feed(bounded)
-        parser.close()
-    except Exception:
-        pass
-    text_val = "".join(parser.parts)
-    text_val = text_val.replace("\xa0", " ").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "")
-    lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in text_val.splitlines()]
-    cleaned_lines = [line for line in lines if line]
-    return "\n".join(cleaned_lines)
+    """Convert raw HTML email body into clean, visible plain text via global agent_sanitizer."""
+    return clean_html_to_visible_text(html_content)
 
 def build_clean_preview(body_text: str, body_html: str, max_len: int = 140) -> str:
-    """Generate a single-line clean preview string without HTML tags."""
-    source = (body_text or "").strip()
-    if not source or source.lstrip().startswith("<"):
-        source = html_to_plain_text(body_html or body_text or "")
+    """Generate a single-line clean preview string without HTML tags or cloaked/invisible text."""
+    source, _ = resolve_safe_mail_text(body_html, body_text)
+    if not source:
+        raw = strip_invisible_chars((body_text or "").strip())
+        source = html_to_plain_text(raw) if raw.lstrip().startswith("<") else raw
     single_line = re.sub(r"\s+", " ", source).strip()
     return single_line[:max_len]
 
@@ -465,27 +504,8 @@ def extract_verification_codes(subject: str, body_text: str) -> List[str]:
     return codes[:5]
 
 def extract_links(body_text: str, body_html: str) -> List[str]:
-    """Extract actionable URLs from email content."""
-    urls: List[str] = []
-    seen: set[str] = set()
-    ignore_ext = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".woff", ".woff2", ".ico")
-    ignore_hosts = ("www.w3.org", "schemas.microsoft.com", "fonts.googleapis.com", "fonts.gstatic.com")
-
-    for raw_src in (body_html or "", body_text or ""):
-        src = raw_src[:500_000] if len(raw_src) > 500_000 else raw_src
-        for m in re.finditer(r"https?://[^\s\"'<>)\]]+", src, re.IGNORECASE):
-            u = html.unescape(m.group(0).rstrip(".,;:!?)>\"'"))
-            low = u.lower()
-            if any(low.endswith(ext) for ext in ignore_ext):
-                continue
-            if any(h in low for h in ignore_hosts):
-                continue
-            if u not in seen:
-                seen.add(u)
-                urls.append(u)
-                if len(urls) >= 20:
-                    return urls
-    return urls[:20]
+    """Extract actionable URLs strictly from visible DOM elements and visible text."""
+    return extract_visible_links(body_html, fallback_text=body_text, limit=20)
 
 DEFAULT_AGENT_CODE_WINDOW_MINUTES = 30
 MAX_AGENT_CODE_SCAN = 100
@@ -2164,15 +2184,43 @@ def _external_imap_daemon_loop():
         except Exception as e:
             print("External IMAP daemon notice:", e)
 
-threading.Thread(target=_external_imap_daemon_loop, daemon=True).start()
 
-# Run initial sync, upgrade legacy dovecot entries, and heal any missing system mailbox entries
-_upgrade_legacy_dovecot_passwords()
-with SessionLocal() as db_session:
-    sync_maildir_to_db(db_session, force=False)
-    for mb_item in db_session.query(Mailbox).all():
-        if mb_item.domain and not mb_item.is_external and not getattr(mb_item.domain, "is_external", False):
-            provision_system_mailbox(mb_item.domain.name, mb_item.prefix)
+_startup_guard_lock = threading.Lock()
+_local_bootstrap_done = False
+_imap_daemon_started = False
+
+
+def _run_initial_local_bootstrap_once() -> None:
+    """Idempotently upgrade legacy Dovecot entries, sync local Maildir, and heal local mailboxes."""
+    global _local_bootstrap_done
+    if os.environ.get("PRISM_DISABLE_BACKGROUND_SYNC", "").strip() == "1":
+        return
+    with _startup_guard_lock:
+        if _local_bootstrap_done:
+            return
+        _local_bootstrap_done = True
+    _upgrade_legacy_dovecot_passwords()
+    with SessionLocal() as db_session:
+        sync_maildir_to_db(db_session, force=False)
+        for mb_item in db_session.query(Mailbox).all():
+            if mb_item.domain and not mb_item.is_external and not getattr(mb_item.domain, "is_external", False):
+                provision_system_mailbox(mb_item.domain.name, mb_item.prefix)
+
+
+def _start_background_imap_daemon_once() -> None:
+    """Start the background external-IMAP polling thread inside FastAPI lifespan (once per process)."""
+    global _imap_daemon_started
+    if os.environ.get("PRISM_DISABLE_BACKGROUND_SYNC", "").strip() == "1":
+        return
+    with _startup_guard_lock:
+        if _imap_daemon_started:
+            return
+        _imap_daemon_started = True
+    threading.Thread(target=_external_imap_daemon_loop, daemon=True, name="prism_ext_imap_daemon").start()
+
+
+# Run cheap local file/DB bootstrap safely (background daemon starts in FastAPI lifespan)
+_run_initial_local_bootstrap_once()
 
 # ----------------- SYSTEM & BRANDING -----------------
 @app.get("/api/edition")
@@ -3080,13 +3128,16 @@ def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db:
 @app.get("/api/user/settings")
 def get_user_settings(db: Session = Depends(get_db)):
     user = db.query(User).first()
+    eff_settings = dict(user.settings or {}) if user else {}
+    eff_settings["agent_policy"] = normalize_agent_policy(eff_settings.get("agent_policy"))
     return {
-        "sidebar_grouping_mode": user.sidebar_grouping_mode or "tags",
+        "sidebar_grouping_mode": (user.sidebar_grouping_mode if user else None) or "tags",
         "supported_modes": [
             {"id": "tags", "name": "业务多标签矩阵", "desc": "一个邮箱可挂载多个标签，支持跨组归类与组内拖拽排序"},
             {"id": "domain_first", "name": "域名资产主干", "desc": "以主干域名为边界，管理资产归属与DNS配置"}
         ],
-        "settings": user.settings
+        "settings": eff_settings,
+        "agent_policy": eff_settings["agent_policy"],
     }
 
 @app.patch("/api/user/settings")
@@ -3095,11 +3146,21 @@ def update_user_settings(payload: UserSettingsUpdate, db: Session = Depends(get_
     if payload.sidebar_grouping_mode:
         user.sidebar_grouping_mode = payload.sidebar_grouping_mode
     if payload.settings:
-        current = user.settings
-        current.update(payload.settings)
+        current = dict(user.settings or {})
+        incoming = dict(payload.settings)
+        if "agent_policy" in incoming:
+            base_pol = normalize_agent_policy(current.get("agent_policy"))
+            raw_pol = incoming["agent_policy"]
+            if isinstance(raw_pol, dict):
+                merged_pol = {**base_pol, **raw_pol}
+                incoming["agent_policy"] = normalize_agent_policy(merged_pol)
+            else:
+                incoming["agent_policy"] = base_pol
+        current.update(incoming)
         user.settings = current
     db.commit()
-    return {"status": "success", "sidebar_grouping_mode": user.sidebar_grouping_mode}
+    norm_pol = normalize_agent_policy((user.settings or {}).get("agent_policy"))
+    return {"status": "success", "sidebar_grouping_mode": user.sidebar_grouping_mode, "agent_policy": norm_pol}
 
 # ----------------- MULTI-STRATEGY GROUPING PROJECTION -----------------
 ROLE_CONFIG = {
@@ -4188,18 +4249,22 @@ def bulk_delete_mails(payload: MailBulkScopePayload, db: Session = Depends(get_d
 # EXTERNAL AI AGENT / HARNESS API SUITE (FOR HERMES & AUTOMATION AGENTS)
 # ==============================================================================
 def serialize_agent_mail(m: Mail, include_body: bool = True, include_html: bool = False) -> Dict[str, Any]:
-    codes = extract_verification_codes(m.subject, m.body_text)
-    links = prioritize_agent_links(m.subject, m.body_text, m.body_html)
+    safe_body, mime_mismatch = resolve_safe_mail_text(m.body_html, m.body_text)
+    codes = extract_verification_codes(m.subject, safe_body)
+    vis_links = extract_visible_links(m.body_html, fallback_text=safe_body, limit=20)
+    links = prioritize_agent_links(m.subject, safe_body, "", all_links=vis_links)
+    clean_preview = build_clean_preview(safe_body, "", max_len=140) if (safe_body or m.body_html) else strip_invisible_chars(m.preview or "")[:140]
     data: Dict[str, Any] = {
         "id": m.id,
         "mailbox_id": m.mailbox_id,
         "mailbox_address": m.mailbox.address if m.mailbox else "",
         "folder": m.folder,
-        "sender": m.sender,
-        "sender_email": parseaddr(m.sender)[1] or m.sender,
-        "recipient": m.recipient,
-        "subject": m.subject,
-        "preview": m.preview,
+        "sender": strip_invisible_chars(m.sender or ""),
+        "sender_email": parseaddr(m.sender or "")[1] or (m.sender or ""),
+        "recipient": strip_invisible_chars(m.recipient or ""),
+        "subject": strip_invisible_chars(m.subject or ""),
+        "preview": clean_preview,
+        "mime_body_mismatch": mime_mismatch,
         "verification_code": codes[0] if codes else None,
         "verification_codes": codes,
         "links": links,
@@ -4213,7 +4278,7 @@ def serialize_agent_mail(m: Mail, include_body: bool = True, include_html: bool 
         "received_at": format_utc_iso(m.received_at or m.created_at),
     }
     if include_body:
-        data["body_text"] = m.body_text
+        data["body_text"] = safe_body
     if include_html:
         data["body_html"] = m.body_html
     return data
@@ -4244,12 +4309,15 @@ def parse_since_param(since: Optional[str]) -> Optional[datetime]:
     except Exception:
         return None
 
-@app.get("/api/agent/spec", tags=["Agent Harness API"])
+@app.get("/api/agent/spec", tags=["Agent Harness API"], deprecated=True)
 def get_agent_api_spec():
-    """Self-describing API specification for AI Agent harnesses (Hermes, MCP, OpenAPI tools)."""
+    """Deprecated self-describing spec; connect AI Agents via Native MCP Streamable HTTP at `/mcp`."""
     return {
         "service": "PrismMail Agent Harness API",
         "version": "3.1.0",
+        "deprecated": True,
+        "mcp_endpoint": "/mcp",
+        "deprecation_notice": "Deprecated: connect AI Agents via Native Remote MCP (Streamable HTTP) at POST /mcp instead of /api/agent/spec.",
         "endpoints": [
             {
                 "method": "GET",
@@ -4313,8 +4381,20 @@ def get_agent_api_spec():
             {
                 "method": "POST",
                 "path": "/api/agent/mailboxes",
-                "description": "供 Agent 一键创建并开通新邮箱（自动同步 Postfix + Dovecot + Maildir）",
+                "description": "供 Agent 一键创建并开通新邮箱（需 allow_provision=true，自动同步 Postfix + Dovecot + Maildir）",
                 "body": {"address": "bot1@example.com", "name": "Agent 专属邮箱", "role": "bot"}
+            },
+            {
+                "method": "POST",
+                "path": "/api/agent/triage",
+                "description": "批量整理邮件（标记已读/星标、移入 inbox/archive/trash、更新标签与摘要；需 allow_triage=true，禁止永久删除）",
+                "body": {"mail_ids": [1], "is_read": True, "folder": "archive", "tags": ["已归档"]}
+            },
+            {
+                "method": "POST",
+                "path": "/api/agent/drafts",
+                "description": "创建本地邮件草稿供人工在 Web 界面审核发送（零 SMTP 外发，需 allow_triage=true）",
+                "body": {"to": "target@example.com", "subject": "主题", "text": "草稿正文", "from_address": "admin@example.com", "reply_to_mail_id": None}
             }
         ]
     }
@@ -4324,18 +4404,30 @@ def _check_agent_policy(
     target_address: Optional[str] = None,
     is_send: bool = False,
     is_sync: bool = False,
+    is_provision: bool = False,
+    is_triage: bool = False,
 ) -> Optional[dict]:
     if getattr(request.state, "auth_type", "") != "api_key":
         return None
-    pol = get_agent_policy()
-    if is_send and not pol.get("allow_send", True):
-        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止发信或写操作")
+    uid = getattr(request.state, "api_key_user_id", None)
+    pol = get_agent_policy(user_id=uid)
+    if is_send and not pol.get("allow_send", False):
+        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止发信操作 (allow_send=false)")
+    if is_provision and not pol.get("allow_provision", False):
+        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止开通新邮箱 (allow_provision=false)")
+    if is_triage and not pol.get("allow_triage", True):
+        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止整理邮件或保存草稿 (allow_triage=false)")
     if is_sync and not pol.get("allow_sync", True):
-        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止触发外部同步")
+        raise HTTPException(status_code=403, detail="当前 API Key 策略禁止触发外部同步 (allow_sync=false)")
     allowed = pol.get("allowed_addresses") or []
     if allowed and target_address is not None:
-        if target_address.strip().lower() not in allowed:
-            raise HTTPException(status_code=403, detail="当前 API Key 无权访问该邮箱")
+        clean_target = target_address.strip().lower()
+        if "@" in clean_target:
+            if clean_target not in allowed:
+                raise HTTPException(status_code=403, detail="当前 API Key 无权访问该邮箱")
+        else:
+            if not any(a.split("@", 1)[0] == clean_target for a in allowed):
+                raise HTTPException(status_code=403, detail="当前 API Key 无权访问该邮箱")
     return pol
 
 
@@ -4365,7 +4457,11 @@ def agent_list_mails(
     db: Session = Depends(get_db)
 ):
     """Query emails for AI Agents (Hermes) with clean plain text and extracted codes/links."""
-    pol = _check_agent_policy(request, is_send=mark_read and _is_csrf_safe_get_mutation(request))
+    pol = _check_agent_policy(
+        request,
+        target_address=address if address else None,
+        is_triage=mark_read and _is_csrf_safe_get_mutation(request),
+    )
     allow_get_mutation = _is_csrf_safe_get_mutation(request)
     # Use targeted Maildir scan when scoped; fall back to throttled global scan only on unfiltered queries.
     allowed_addrs = pol.get("allowed_addresses") if pol else None
@@ -4389,7 +4485,9 @@ def agent_list_mails(
         )
     q = db.query(Mail).filter(Mail.is_deleted == False)
 
-    if folder != "all":
+    if folder == "starred":
+        q = q.filter(Mail.is_starred == True, Mail.folder != "trash")
+    elif folder != "all":
         q = q.filter(Mail.folder == folder)
 
     if mailbox_id:
@@ -4432,13 +4530,13 @@ def agent_list_mails(
     total = q.count()
     mails = q.order_by(Mail.created_at.desc(), Mail.id.desc()).offset(offset).limit(limit).all()
 
-    items = [serialize_agent_mail(m, include_body=include_body, include_html=include_html) for m in mails]
-
     if mark_read and allow_get_mutation and mails:
         for m in mails:
             if not m.is_read:
                 m.is_read = True
         db.commit()
+
+    items = [serialize_agent_mail(m, include_body=include_body, include_html=include_html) for m in mails]
 
     return {"total": total, "count": len(items), "items": items}
 
@@ -4455,7 +4553,11 @@ def agent_get_latest_mail_or_code(
     db: Session = Depends(get_db)
 ):
     """Fetch the single newest matching email, or newest recent OTP/magic-link candidate for /api/agent/code."""
-    pol = _check_agent_policy(request, is_send=mark_read and _is_csrf_safe_get_mutation(request))
+    pol = _check_agent_policy(
+        request,
+        target_address=address if address else None,
+        is_triage=mark_read and _is_csrf_safe_get_mutation(request),
+    )
     allow_get_mutation = _is_csrf_safe_get_mutation(request)
     allowed_addrs = pol.get("allowed_addresses") if pol else None
     has_local_target = bool(address or allowed_addrs)
@@ -4503,9 +4605,11 @@ def agent_get_latest_mail_or_code(
         m = None
         candidates = q.order_by(Mail.received_at.desc(), Mail.id.desc()).limit(MAX_AGENT_CODE_SCAN).all()
         for cand in candidates:
+            safe_cand_text, _ = resolve_safe_mail_text(cand.body_html, cand.body_text)
+            vis_cand_links = extract_visible_links(cand.body_html, fallback_text=safe_cand_text, limit=20)
             if (
-                extract_verification_codes(cand.subject, cand.body_text)
-                or extract_verification_links(cand.subject, cand.body_text, cand.body_html)
+                extract_verification_codes(cand.subject, safe_cand_text)
+                or extract_verification_links(cand.subject, safe_cand_text, "", all_links=vis_cand_links)
             ):
                 m = cand
                 break
@@ -4515,10 +4619,11 @@ def agent_get_latest_mail_or_code(
     if not m:
         return {"found": False, "mail": None, "verification_code": None, "verification_codes": [], "links": []}
 
-    data = serialize_agent_mail(m, include_body=True, include_html=False)
     if mark_read and allow_get_mutation and not m.is_read:
         m.is_read = True
         db.commit()
+
+    data = serialize_agent_mail(m, include_body=True, include_html=False)
 
     return {
         "found": True,
@@ -4545,7 +4650,7 @@ def agent_get_mail_detail(
         raise HTTPException(status_code=404, detail="Mail not found")
     _check_agent_policy(
         request, target_address=m.mailbox.address if m.mailbox else "",
-        is_send=mark_read and _is_csrf_safe_get_mutation(request),
+        is_triage=mark_read and _is_csrf_safe_get_mutation(request),
     )
 
     if mark_read and _is_csrf_safe_get_mutation(request) and not m.is_read:
@@ -4579,25 +4684,27 @@ def agent_read_or_write_mail_summary(
     # Even an empty JSON object may update existing ai_summary.updated_at.
     _check_agent_policy(
         request, target_address=m.mailbox.address if m.mailbox else "",
-        is_send=payload is not None,
+        is_triage=payload is not None,
     )
 
-    codes = extract_verification_codes(m.subject, m.body_text)
-    links = extract_links(m.body_text, m.body_html)
+    safe_body, mime_mismatch = resolve_safe_mail_text(m.body_html, m.body_text)
+    codes = extract_verification_codes(m.subject, safe_body)
+    vis_links = extract_visible_links(m.body_html, fallback_text=safe_body, limit=20)
+    links = prioritize_agent_links(m.subject, safe_body, "", all_links=vis_links)
 
     if payload:
-        summary_obj = m.ai_summary or {}
+        summary_obj = dict(m.ai_summary or {})
         if payload.summary is not None:
-            summary_obj["summary"] = payload.summary
+            summary_obj["summary"] = strip_invisible_chars(payload.summary).strip()[:2000]
         if payload.category is not None:
-            summary_obj["category"] = payload.category
+            summary_obj["category"] = strip_invisible_chars(payload.category).strip()[:64]
         if payload.action_items is not None:
-            summary_obj["action_items"] = payload.action_items
+            summary_obj["action_items"] = [strip_invisible_chars(str(x)).strip()[:300] for x in payload.action_items[:30]]
         if summary_obj:
             summary_obj["updated_at"] = format_utc_iso(datetime.now(timezone.utc))
             m.ai_summary = summary_obj
         if payload.tags is not None:
-            m.tags = payload.tags
+            m.tags = [strip_invisible_chars(str(t)).strip()[:32] for t in payload.tags[:15] if strip_invisible_chars(str(t)).strip()]
         if payload.mark_read is not None:
             m.is_read = payload.mark_read
         db.commit()
@@ -4606,11 +4713,12 @@ def agent_read_or_write_mail_summary(
         "status": "success",
         "mail_id": m.id,
         "mailbox_address": m.mailbox.address if m.mailbox else "",
-        "sender": m.sender,
-        "recipient": m.recipient,
-        "subject": m.subject,
+        "sender": strip_invisible_chars(m.sender or ""),
+        "recipient": strip_invisible_chars(m.recipient or ""),
+        "subject": strip_invisible_chars(m.subject or ""),
         "created_at": format_utc_iso(m.created_at),
-        "body_text": m.body_text,
+        "mime_body_mismatch": mime_mismatch,
+        "body_text": safe_body,
         "verification_codes": codes,
         "links": links,
         "has_attachments": m.has_attachments,
@@ -4659,6 +4767,7 @@ def agent_send_mail(payload: AgentSendMailPayload, request: Request, db: Session
         _check_agent_policy(request, target_address=addr, is_send=True)
         mailbox = db.query(Mailbox).filter(Mailbox.address == addr).first()
         if not mailbox and payload.auto_create_mailbox:
+            _check_agent_policy(request, target_address=addr, is_send=True, is_provision=True)
             dom = db.query(Domain).filter(Domain.name == dom_name).first()
             if dom and not getattr(dom, "is_external", False):
                 mailbox = Mailbox(
@@ -4755,17 +4864,25 @@ def agent_reply_mail(payload: AgentReplyMailPayload, request: Request, db: Sessi
 
 @app.get("/api/agent/mailboxes", tags=["Agent Harness API"])
 def agent_list_mailboxes(request: Request, db: Session = Depends(get_db)):
-    """List all mailboxes and their unread counts for AI Agents."""
+    """List all mailboxes, ownable local domains, sync status, and unread counts for AI Agents."""
     pol = _check_agent_policy(request)
+    allowed_addrs = pol.get("allowed_addresses") if pol else None
     sync_maildir_to_db(
         db,
         force=False,
         sync_external=False,
-        allowed_addresses=pol.get("allowed_addresses") if pol else None,
+        allowed_addresses=allowed_addrs,
     )
+    dom_rows = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
+    if allowed_addrs:
+        allowed_doms = {a.split("@", 1)[1] for a in allowed_addrs if "@" in a}
+        local_domains = [d.name for d in dom_rows if d.name.lower() in allowed_doms]
+    else:
+        local_domains = [d.name for d in dom_rows]
+
     q = db.query(Mailbox)
-    if pol and pol.get("allowed_addresses"):
-        q = q.filter(Mailbox.address.in_(pol["allowed_addresses"]))
+    if allowed_addrs:
+        q = q.filter(Mailbox.address.in_(allowed_addrs))
     mbs = q.all()
     items = []
     for m in mbs:
@@ -4783,10 +4900,14 @@ def agent_list_mailboxes(request: Request, db: Session = Depends(get_db)):
             "name": m.name,
             "role": m.role,
             "is_vip": m.is_vip,
+            "is_external": bool(m.is_external),
+            "provider": m.provider or "local",
+            "sync_status": m.sync_status or "ok",
+            "last_synced_at": format_utc_iso(m.last_synced_at) if m.last_synced_at else None,
             "unread_count": unread,
             "created_at": format_utc_iso(m.created_at)
         })
-    return {"total": len(items), "items": items}
+    return {"local_domains": local_domains, "total": len(items), "items": items}
 
 class AgentMailboxCreatePayload(BaseModel):
     address: Optional[str] = Field(None, description="完整邮箱地址，如 bot1@example.com")
@@ -4798,7 +4919,7 @@ class AgentMailboxCreatePayload(BaseModel):
 @app.post("/api/agent/mailboxes", tags=["Agent Harness API"])
 def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, db: Session = Depends(get_db)):
     """One-call mailbox provisioning for AI Agents (creates DB record + Maildir + Postfix + Dovecot)."""
-    _check_agent_policy(request, is_send=True)
+    _check_agent_policy(request, is_provision=True)
     if payload.address and "@" in payload.address:
         raw_pfx, raw_dom = payload.address.strip().lower().split("@", 1)
         pfx = validate_mailbox_prefix(raw_pfx)
@@ -4811,6 +4932,9 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
         raw_dom = (payload.domain or "").strip().lower()
         dom_name = validate_domain_name(raw_dom) if raw_dom else ""
 
+    if getattr(request.state, "auth_type", "") == "api_key" and pfx in STANDARD_DOMAIN_ALIASES:
+        raise HTTPException(status_code=400, detail=f"系统保留前缀 {pfx} 不允许通过 Agent 自动开通")
+
     if dom_name:
         domain = db.query(Domain).filter(Domain.name == dom_name).first()
     else:
@@ -4822,7 +4946,7 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
         raise HTTPException(status_code=400, detail="外部互联域名不支持直接开通本地系统邮箱")
 
     full_address = f"{pfx}@{domain.name}"
-    _check_agent_policy(request, target_address=full_address, is_send=True)
+    _check_agent_policy(request, target_address=full_address, is_provision=True)
     existing = db.query(Mailbox).filter(Mailbox.address == full_address).first()
     if existing:
         if not existing.is_external:
@@ -4876,6 +5000,114 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
         "name": mb.name,
         "role": mb.role
     }
+
+
+class AgentTriagePayload(BaseModel):
+    mail_ids: List[int] = Field(..., min_length=1, max_length=50, description="待整理的邮件 ID 列表 (1..50)")
+    is_read: Optional[bool] = Field(None, description="标记为已读/未读")
+    is_starred: Optional[bool] = Field(None, description="标记/取消星标")
+    folder: Optional[str] = Field(None, description="目标文件夹：inbox | archive | trash（禁止永久删除）")
+    tags: Optional[List[str]] = Field(None, description="邮件标签列表")
+    summary: Optional[str] = Field(None, description="可选 AI 摘要")
+    category: Optional[str] = Field(None, description="可选分类")
+
+
+@app.post("/api/agent/triage", tags=["Agent Harness API"])
+def agent_triage_mails(payload: AgentTriagePayload, request: Request, db: Session = Depends(get_db)):
+    """Batch non-destructive mail triage (read/star/inbox/archive/trash/tags/summary; never permanent delete)."""
+    t0 = time.perf_counter()
+    pol = _check_agent_policy(request, is_triage=True)
+    uid = getattr(request.state, "api_key_user_id", None)
+    try:
+        res = execute_triage_mails(
+            db,
+            pol,
+            mail_ids=payload.mail_ids,
+            is_read=payload.is_read,
+            is_starred=payload.is_starred,
+            folder=payload.folder,
+            tags=payload.tags,
+            summary=payload.summary,
+            category=payload.category,
+        )
+        write_agent_audit_log(
+            action="rest_triage_mails",
+            status="ok",
+            transport="rest",
+            user_id=uid,
+            mail_ids=res["mail_ids"],
+            latency_ms=(time.perf_counter() - t0) * 1000,
+            meta={"updated_count": res["updated_count"], "folder": payload.folder},
+        )
+        return res
+    except PermissionError as exc:
+        write_agent_audit_log(
+            action="rest_triage_mails",
+            status="error",
+            policy_decision="deny",
+            transport="rest",
+            user_id=uid,
+            latency_ms=(time.perf_counter() - t0) * 1000,
+            error_code="PermissionError",
+        )
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class AgentDraftCreatePayload(BaseModel):
+    to: str = Field(..., description="收件人邮箱地址")
+    subject: str = Field(..., description="草稿主题")
+    text: str = Field(..., description="草稿纯文本内容")
+    from_address: Optional[str] = Field(None, description="可选发件邮箱地址")
+    reply_to_mail_id: Optional[int] = Field(None, description="可选关联回复的原邮件 ID")
+
+
+@app.post("/api/agent/drafts", tags=["Agent Harness API"])
+def agent_create_draft(payload: AgentDraftCreatePayload, request: Request, db: Session = Depends(get_db)):
+    """Persist a draft email in `folder='drafts'` for human review & sending in Web UI (zero SMTP egress)."""
+    t0 = time.perf_counter()
+    pol = _check_agent_policy(request, target_address=payload.from_address, is_triage=True)
+    uid = getattr(request.state, "api_key_user_id", None)
+    try:
+        res = execute_create_draft(
+            db,
+            pol,
+            to=payload.to,
+            subject=payload.subject,
+            text=payload.text,
+            from_address=payload.from_address,
+            reply_to_mail_id=payload.reply_to_mail_id,
+        )
+        write_agent_audit_log(
+            action="rest_create_draft",
+            status="ok",
+            transport="rest",
+            user_id=uid,
+            target_mailbox=res["from_address"],
+            mail_ids=[res["draft_mail_id"]],
+            latency_ms=(time.perf_counter() - t0) * 1000,
+            meta={"in_reply_to": res["in_reply_to"]},
+        )
+        return res
+    except PermissionError as exc:
+        write_agent_audit_log(
+            action="rest_create_draft",
+            status="error",
+            policy_decision="deny",
+            transport="rest",
+            user_id=uid,
+            target_mailbox=payload.from_address,
+            latency_ms=(time.perf_counter() - t0) * 1000,
+            error_code="PermissionError",
+        )
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 # ----------------- SERVE FRONTEND WORKSPACES (V2 / APPLE / EDITORIAL) -----------------
 @app.get("/", include_in_schema=False)
