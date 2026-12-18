@@ -101,28 +101,40 @@ def decrypt_secret(stored: str) -> str:
     except Exception:
         return ""
 
+
+def hash_api_key(raw_key: str) -> str:
+    """Return lowercase SHA-256 hex digest of an API key for indexed constant-time lookup."""
+    clean = (raw_key or "").strip()
+    if not clean:
+        return ""
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
+
+
 class User(Base):
-    """个人自用主账号"""
+    """系统用户账号（admin 为主管理员，member 为受邀成员）"""
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    username = Column(String(50), default="admin")
+    username = Column(String(50), default="admin", index=True)
     display_name = Column(String(100), default="个人管理员")
     email = Column(String(100), default="admin@example.com")
     avatar = Column(String(255), default="https://api.dicebear.com/7.x/bottts/svg?seed=prism_personal")
     role = Column(String(20), default="admin")
+    is_active = Column(Boolean, default=True)
     theme_mode = Column(String(20), default="dark")
     sidebar_grouping_mode = Column(String(30), default="tags") # tags (多标签分组), domain_first (按域名资产), direct_group, role, status, flat
     settings_json = Column(Text, default="{}")
     password_hash = Column(String(255), default="")
     session_secret = Column(String(128), default="")
     api_key = Column(String(128), default="")
+    api_key_hash = Column(String(64), default="", index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
     domains = relationship("Domain", back_populates="user", cascade="all, delete-orphan")
     groups = relationship("MailboxGroup", back_populates="user", cascade="all, delete-orphan")
     mailbox_labels = relationship("MailboxLabel", back_populates="user", cascade="all, delete-orphan")
     tags = relationship("Tag", back_populates="user", cascade="all, delete-orphan")
+    domain_grants = relationship("UserDomainGrant", back_populates="user", cascade="all, delete-orphan")
 
     @property
     def settings(self):
@@ -131,6 +143,14 @@ class User(Base):
     @settings.setter
     def settings(self, val):
         self.settings_json = json.dumps(val)
+
+
+@event.listens_for(User, "before_insert")
+@event.listens_for(User, "before_update")
+def _sync_user_api_key_hash(mapper, connection, target):
+    target.api_key_hash = hash_api_key(getattr(target, "api_key", "") or "")
+    if getattr(target, "is_active", None) is None:
+        target.is_active = True
 
 class Domain(Base):
     """下属绑定的独立域名"""
@@ -200,13 +220,16 @@ class Mailbox(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     domain_id = Column(Integer, ForeignKey("domains.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True) # 邮箱归属用户 (一对一)
     group_id = Column(Integer, ForeignKey("mailbox_groups.id"), nullable=True) # 保持向下兼容
-    role = Column(String(30), default="personal") # 职能：admin, billing, alert, bot, support, personal
+    role = Column(String(30), default="personal") # 职能：admin, billing, alert, bot, support, personal, disposable
     prefix = Column(String(50), nullable=False) # e.g. "admin", "billing", "service"
     address = Column(String(150), unique=True, index=True, nullable=False) # e.g. "admin@example.com"
     name = Column(String(100), nullable=False) # 备注名称
     is_default = Column(Boolean, default=False)
     is_vip = Column(Boolean, default=False)
+    is_temp = Column(Boolean, default=False) # True 表示受 TTL 管理的临时邮箱
+    expires_at = Column(DateTime, nullable=True, index=True) # 临时邮箱 UTC 过期时间
     sort_order = Column(Integer, default=0)
     unread_count = Column(Integer, default=0)
     is_external = Column(Boolean, default=False) # True 表示外部第三方 IMAP/SMTP 邮箱 (Gmail/QQ/163等)
@@ -225,6 +248,7 @@ class Mailbox(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
     domain = relationship("Domain", back_populates="mailboxes")
+    owner = relationship("User", foreign_keys=[owner_id])
     group = relationship("MailboxGroup", back_populates="mailboxes")
     labels = relationship("MailboxLabel", secondary="mailbox_label_mappings", back_populates="mailboxes")
     mails = relationship("Mail", back_populates="mailbox", cascade="all, delete-orphan")
@@ -310,6 +334,46 @@ class Tag(Base):
 
     user = relationship("User", back_populates="tags")
 
+
+class UserDomainGrant(Base):
+    """管理员授予普通用户在指定域名下创建临时邮箱的权限与前缀策略"""
+    __tablename__ = "user_domain_grants"
+    __table_args__ = (
+        UniqueConstraint("user_id", "domain_id", name="uq_user_domain_grant"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    domain_id = Column(Integer, ForeignKey("domains.id", ondelete="CASCADE"), nullable=False, index=True)
+    allow_temp = Column(Boolean, default=True, nullable=False)
+    prefix_mode = Column(String(30), default="random_only", nullable=False) # random_only | namespaced_custom
+    namespace = Column(String(40), default="") # 可选自定义命名空间，留空则取规范化用户名
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    user = relationship("User", back_populates="domain_grants")
+    domain = relationship("Domain")
+
+
+class MailboxHistory(Base):
+    """已过期或已删除邮箱的轻量历史记录（仅保留地址与备注元数据，便于日后重建与防跨人抢注）"""
+    __tablename__ = "mailbox_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    username_snapshot = Column(String(50), default="")
+    domain_id = Column(Integer, ForeignKey("domains.id", ondelete="SET NULL"), nullable=True)
+    domain_name = Column(String(100), nullable=False, default="")
+    prefix = Column(String(50), nullable=False)
+    address = Column(String(150), nullable=False, index=True)
+    name = Column(String(100), default="")
+    is_temp = Column(Boolean, default=True)
+    created_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), index=True)
+    end_reason = Column(String(30), default="expired") # expired | user_deleted | admin_deleted
+    restored_at = Column(DateTime, nullable=True)
+    restored_mailbox_id = Column(Integer, nullable=True)
+
 _mig_logger = logging.getLogger("prism_mail.migration")
 
 _COLUMN_MIGRATIONS = [
@@ -318,12 +382,17 @@ _COLUMN_MIGRATIONS = [
     ("users", "password_hash", "ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) DEFAULT ''"),
     ("users", "session_secret", "ALTER TABLE users ADD COLUMN session_secret VARCHAR(128) DEFAULT ''"),
     ("users", "api_key", "ALTER TABLE users ADD COLUMN api_key VARCHAR(128) DEFAULT ''"),
+    ("users", "is_active", "ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT 1"),
+    ("users", "api_key_hash", "ALTER TABLE users ADD COLUMN api_key_hash VARCHAR(64) DEFAULT ''"),
     ("mailbox_groups", "description", "ALTER TABLE mailbox_groups ADD COLUMN description VARCHAR(200) DEFAULT ''"),
     ("mailbox_groups", "icon", "ALTER TABLE mailbox_groups ADD COLUMN icon VARCHAR(30) DEFAULT 'Folder'"),
     ("mailbox_groups", "color", "ALTER TABLE mailbox_groups ADD COLUMN color VARCHAR(20) DEFAULT '#6366f1'"),
     ("mailbox_groups", "sort_order", "ALTER TABLE mailbox_groups ADD COLUMN sort_order INTEGER DEFAULT 0"),
     ("mailbox_groups", "created_at", "ALTER TABLE mailbox_groups ADD COLUMN created_at DATETIME"),
     ("mailboxes", "group_id", "ALTER TABLE mailboxes ADD COLUMN group_id INTEGER REFERENCES mailbox_groups(id)"),
+    ("mailboxes", "owner_id", "ALTER TABLE mailboxes ADD COLUMN owner_id INTEGER REFERENCES users(id)"),
+    ("mailboxes", "is_temp", "ALTER TABLE mailboxes ADD COLUMN is_temp BOOLEAN DEFAULT 0"),
+    ("mailboxes", "expires_at", "ALTER TABLE mailboxes ADD COLUMN expires_at DATETIME"),
     ("mailboxes", "role", "ALTER TABLE mailboxes ADD COLUMN role VARCHAR(30) DEFAULT 'personal'"),
     ("mailboxes", "is_vip", "ALTER TABLE mailboxes ADD COLUMN is_vip BOOLEAN DEFAULT 0"),
     ("mailboxes", "sort_order", "ALTER TABLE mailboxes ADD COLUMN sort_order INTEGER DEFAULT 0"),
@@ -505,6 +574,55 @@ def run_migrations_on_engine(target_engine) -> None:
                     migrated = True
             if migrated:
                 conn.commit()
+
+        # Multi-user backfills & indexes (non-destructive)
+        if "users" in existing_tables:
+            conn.execute(text("UPDATE users SET is_active = 1 WHERE is_active IS NULL"))
+            u_rows = conn.execute(
+                text("SELECT id, api_key, api_key_hash FROM users WHERE api_key IS NOT NULL AND api_key != ''")
+            ).fetchall()
+            u_changed = False
+            for uid, raw_k, cur_h in u_rows:
+                expected_h = hash_api_key(str(raw_k))
+                if expected_h and cur_h != expected_h:
+                    conn.execute(
+                        text("UPDATE users SET api_key_hash = :h WHERE id = :id"),
+                        {"h": expected_h, "id": uid},
+                    )
+                    u_changed = True
+            for idx_stmt in [
+                "CREATE INDEX IF NOT EXISTS ix_users_username ON users (username)",
+                "CREATE INDEX IF NOT EXISTS ix_users_api_key_hash ON users (api_key_hash)",
+            ]:
+                conn.execute(text(idx_stmt))
+            if dialect_name == "sqlite":
+                dup_u = conn.execute(
+                    text("SELECT LOWER(username), COUNT(*) FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1")
+                ).fetchone()
+                if not dup_u:
+                    conn.execute(
+                        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username_nocase ON users (username COLLATE NOCASE)")
+                    )
+            if u_changed or True:
+                conn.commit()
+
+        if "mailboxes" in existing_tables:
+            conn.execute(text("UPDATE mailboxes SET is_temp = 0 WHERE is_temp IS NULL"))
+            if "users" in existing_tables:
+                primary = conn.execute(
+                    text("SELECT id FROM users ORDER BY CASE WHEN LOWER(role) = 'admin' THEN 0 ELSE 1 END, id ASC LIMIT 1")
+                ).fetchone()
+                if primary:
+                    conn.execute(
+                        text("UPDATE mailboxes SET owner_id = :aid WHERE owner_id IS NULL"),
+                        {"aid": primary[0]},
+                    )
+            for idx_stmt in [
+                "CREATE INDEX IF NOT EXISTS ix_mailboxes_owner_id ON mailboxes (owner_id)",
+                "CREATE INDEX IF NOT EXISTS ix_mailboxes_temp_expires ON mailboxes (is_temp, expires_at)",
+            ]:
+                conn.execute(text(idx_stmt))
+            conn.commit()
 
 
 def init_db():

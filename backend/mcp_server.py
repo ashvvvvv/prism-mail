@@ -46,7 +46,20 @@ from agent_sanitizer import (
 from auth_portal import (
     DEFAULT_AGENT_POLICY,
     MCP_CURRENT_USER_ID,
+    compute_effective_agent_policy,
+    get_admin_cap,
+    get_primary_admin,
+    get_user_temp_grants,
+    is_user_active,
+    is_user_admin,
     normalize_agent_policy,
+)
+from multi_user import (
+    TempMailboxConflictError,
+    TempMailboxNotFoundError,
+    TempMailboxPolicyError,
+    TempMailboxRateLimitError,
+    create_temp_mailbox_for_user,
 )
 from database import (
     DATA_DIR,
@@ -71,7 +84,7 @@ INTERACTIVE_IMAP_DEADLINE_SEC = 10.0
 MAX_MCP_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB hard cap for MCP text extraction
 MAX_MCP_PDF_PAGES = 10
 RESERVED_SYSTEM_PREFIXES = ("postmaster", "abuse", "root")
-VALID_MAILBOX_ROLES = ("bot", "personal", "admin", "alert", "billing", "support")
+VALID_MAILBOX_ROLES = ("bot", "personal", "admin", "alert", "billing", "support", "disposable")
 VALID_SEARCH_FOLDERS = ("inbox", "sent", "drafts", "trash", "starred", "archive", "junk", "all")
 VALID_TRIAGE_FOLDERS = ("inbox", "archive", "trash")
 
@@ -161,7 +174,46 @@ def write_agent_audit_log(
         pass
 
 
-def _resolve_user_and_policy_sync(explicit_uid: Optional[int]) -> Tuple[int, Dict[str, Any]]:
+def _owner_filter_expr(owner_user_id: Optional[int], owner_is_admin: bool):
+    if owner_user_id is None:
+        return None
+    if owner_is_admin:
+        return or_(Mailbox.owner_id == int(owner_user_id), Mailbox.owner_id.is_(None))
+    return Mailbox.owner_id == int(owner_user_id)
+
+
+def _mailbox_owned_by(mb: Optional[Mailbox], owner_user_id: Optional[int], owner_is_admin: bool) -> bool:
+    if owner_user_id is None:
+        return True
+    if not mb:
+        return False
+    if mb.owner_id is None:
+        return bool(owner_is_admin)
+    return int(mb.owner_id) == int(owner_user_id)
+
+
+def _effective_mcp_allowed_addresses(
+    db: Session,
+    owner_user_id: int,
+    owner_is_admin: bool,
+    policy: Dict[str, Any],
+) -> Optional[List[str]]:
+    """Intersect policy `allowed_addresses` with the user's owned mailboxes (None only for unrestricted admin)."""
+    pol_allowed = [a.strip().lower() for a in (policy.get("allowed_addresses") or []) if a.strip()]
+    if owner_is_admin:
+        return pol_allowed if pol_allowed else None
+    owned = [
+        r[0].strip().lower()
+        for r in db.query(Mailbox.address).filter(Mailbox.owner_id == int(owner_user_id)).all()
+        if r[0]
+    ]
+    if pol_allowed:
+        pset = set(pol_allowed)
+        return [a for a in owned if a in pset]
+    return owned
+
+
+def _resolve_user_context_sync(explicit_uid: Optional[int]) -> Tuple[int, bool, Dict[str, Any]]:
     if explicit_uid is None:
         if os.environ.get("PRISM_MCP_ALLOW_UNAUTH_LOCAL_CALL", "").strip() != "1":
             raise PermissionError("UNAUTHORIZED: Valid Bearer API Key context (MCP_CURRENT_USER_ID) is required.")
@@ -169,12 +221,17 @@ def _resolve_user_and_policy_sync(explicit_uid: Optional[int]) -> Tuple[int, Dic
         if explicit_uid is not None:
             user = db.query(User).filter(User.id == int(explicit_uid)).first()
         else:
-            user = db.query(User).order_by(User.id.asc()).first()
-        if not user:
-            raise PermissionError("UNAUTHORIZED: User account not initialized.")
-        raw_settings = user.settings or {}
-        policy = normalize_agent_policy(raw_settings.get("agent_policy"))
-        return int(user.id), policy
+            user = get_primary_admin(db)
+        if not user or not is_user_active(user):
+            raise PermissionError("UNAUTHORIZED: User account not initialized or disabled.")
+        adm = is_user_admin(user)
+        policy = compute_effective_agent_policy(user)
+        return int(user.id), adm, policy
+
+
+def _resolve_user_and_policy_sync(explicit_uid: Optional[int]) -> Tuple[int, Dict[str, Any]]:
+    uid, _, policy = _resolve_user_context_sync(explicit_uid)
+    return uid, policy
 
 
 def _assert_mailbox_allowed(policy: Dict[str, Any], address: Optional[str]) -> None:
@@ -239,6 +296,8 @@ def _run_bounded_external_sync(
     domain: Optional[str],
     allowed_addresses: Optional[List[str]],
     deadline_sec: float = INTERACTIVE_IMAP_DEADLINE_SEC,
+    owner_user_id: Optional[int] = None,
+    owner_is_admin: bool = True,
 ) -> str:
     """
     Execute targeted external IMAP sync with per-`mailbox_id` in-flight future deduplication
@@ -252,6 +311,9 @@ def _run_bounded_external_sync(
     has_narrow_target = False
     with SessionLocal() as db:
         q = db.query(Mailbox).filter(Mailbox.is_external == True)
+        own_expr = _owner_filter_expr(owner_user_id, owner_is_admin)
+        if own_expr is not None:
+            q = q.filter(own_expr)
         if address:
             addr = address.strip().lower()
             if "@" in addr:
@@ -263,11 +325,15 @@ def _run_bounded_external_sync(
             dom = domain.strip().lower()
             q = q.join(Domain).filter(Domain.name == dom)
             has_narrow_target = True
-        elif allowed_addresses and len(allowed_addresses) <= 3:
+        elif allowed_addresses is not None and len(allowed_addresses) <= 3:
+            if not allowed_addresses:
+                return "cached"
             q = q.filter(Mailbox.address.in_(allowed_addresses))
             has_narrow_target = True
 
         if not has_narrow_target:
+            if owner_user_id is not None and not owner_is_admin:
+                return "cached"
             if (time.time() - m_mod._last_ext_sync_ts) >= 15.0:
                 threading.Thread(
                     target=m_mod.sync_all_external_mailboxes,
@@ -276,7 +342,9 @@ def _run_bounded_external_sync(
                 ).start()
             return "cached"
 
-        if allowed_addresses:
+        if allowed_addresses is not None:
+            if not allowed_addresses:
+                return "cached"
             q = q.filter(Mailbox.address.in_(allowed_addresses))
 
         now_ts = time.time()
@@ -327,6 +395,8 @@ def _load_mime_message_detached(
     *,
     mail_id: int,
     policy: Dict[str, Any],
+    owner_user_id: Optional[int] = None,
+    owner_is_admin: bool = True,
 ) -> Tuple[str, Any]:
     """
     Resolve `(mailbox_address, EmailMessage)` for `read_attachment` WITHOUT holding a SQLite
@@ -340,6 +410,8 @@ def _load_mime_message_detached(
         if not m:
             raise LookupError(f"MAIL_NOT_FOUND: mail_id={mail_id} not found.")
         mb = m.mailbox or db.query(Mailbox).filter(Mailbox.id == m.mailbox_id).first()
+        if not _mailbox_owned_by(mb, owner_user_id, owner_is_admin):
+            raise _PolicyHiddenMailError(f"MAIL_NOT_FOUND: mail_id={mail_id} not found.")
         mb_addr = mb.address if mb else ""
         _assert_mail_record_allowed(policy, m.id, mb_addr)
 
@@ -570,6 +642,8 @@ def execute_triage_mails(
     tags: Optional[List[str]] = None,
     summary: Optional[str] = None,
     category: Optional[str] = None,
+    owner_user_id: Optional[int] = None,
+    owner_is_admin: bool = True,
 ) -> Dict[str, Any]:
     if policy is not None and not policy.get("allow_triage", True):
         raise PermissionError("POLICY_TRIAGE_DISABLED: allow_triage is disabled in agent_policy.")
@@ -624,6 +698,11 @@ def execute_triage_mails(
     rows = db.query(Mail).filter(Mail.id.in_(deduped_ids), Mail.is_deleted == False).all()
     if not rows:
         raise LookupError("MAIL_NOT_FOUND: None of the specified mail_ids exist.")
+
+    if owner_user_id is not None:
+        for row in rows:
+            if not _mailbox_owned_by(row.mailbox, owner_user_id, owner_is_admin):
+                raise _PolicyHiddenMailError(f"MAIL_NOT_FOUND: mail_id={row.id} not found.")
 
     if policy is not None:
         for row in rows:
@@ -687,6 +766,8 @@ def execute_create_draft(
     text: str,
     from_address: Optional[str] = None,
     reply_to_mail_id: Optional[int] = None,
+    owner_user_id: Optional[int] = None,
+    owner_is_admin: bool = True,
 ) -> Dict[str, Any]:
     """
     Create a local draft record in `Mail(folder="drafts")` with ZERO SMTP/Postfix egress.
@@ -699,6 +780,8 @@ def execute_create_draft(
         orig = db.query(Mail).filter(Mail.id == int(reply_to_mail_id), Mail.is_deleted == False).first()
         if not orig:
             raise LookupError(f"MAIL_NOT_FOUND: mail_id={reply_to_mail_id} not found.")
+        if not _mailbox_owned_by(orig.mailbox, owner_user_id, owner_is_admin):
+            raise _PolicyHiddenMailError(f"MAIL_NOT_FOUND: mail_id={reply_to_mail_id} not found.")
         _assert_mail_record_allowed(policy, orig.id, orig.mailbox.address if orig.mailbox else "")
 
     raw_to = (to or "").strip()
@@ -724,14 +807,18 @@ def execute_create_draft(
         raise ValueError("Draft text exceeds 100,000 characters.")
 
     mailbox: Optional[Mailbox] = None
+    own_expr = _owner_filter_expr(owner_user_id, owner_is_admin)
     if from_address and from_address.strip():
         addr = from_address.strip().lower()
         if policy is not None:
             _assert_mailbox_allowed(policy, addr)
+        mb_q = db.query(Mailbox)
+        if own_expr is not None:
+            mb_q = mb_q.filter(own_expr)
         if "@" in addr:
-            mailbox = db.query(Mailbox).filter(Mailbox.address == addr).first()
+            mailbox = mb_q.filter(Mailbox.address == addr).first()
         else:
-            mailbox = db.query(Mailbox).filter(Mailbox.prefix == addr).first()
+            mailbox = mb_q.filter(Mailbox.prefix == addr).first()
         if not mailbox:
             raise LookupError(f"MAILBOX_NOT_FOUND: Sender mailbox '{from_address}' does not exist.")
         if policy is not None:
@@ -741,6 +828,8 @@ def execute_create_draft(
         _assert_mail_record_allowed(policy, orig.id, mailbox.address)
     else:
         mb_q = db.query(Mailbox)
+        if own_expr is not None:
+            mb_q = mb_q.filter(own_expr)
         allowed = (policy.get("allowed_addresses") or []) if policy else []
         if allowed:
             mb_q = mb_q.filter(Mailbox.address.in_(allowed))
@@ -844,24 +933,31 @@ async def list_mailboxes(include_external: bool = True) -> dict[str, Any]:
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         allowed = pol.get("allowed_addresses") or []
         m_mod = _main_mod()
         with SessionLocal() as db:
-            m_mod.sync_maildir_to_db(
-                db,
-                force=False,
-                sync_external=False,
-                allowed_addresses=allowed or None,
-            )
-            dom_rows = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
-            if allowed:
-                allowed_doms = {a.split("@", 1)[1] for a in allowed if "@" in a}
-                local_domains = [d.name for d in dom_rows if d.name.lower() in allowed_doms]
+            user_obj = db.query(User).filter(User.id == user_id).first()
+            eff_allowed = _effective_mcp_allowed_addresses(db, user_id, adm, pol)
+            if eff_allowed is None or len(eff_allowed) > 0:
+                m_mod.sync_maildir_to_db(
+                    db,
+                    force=False,
+                    sync_external=False,
+                    allowed_addresses=eff_allowed,
+                )
+            grants = get_user_temp_grants(db, user_obj) if user_obj else []
+            if adm:
+                dom_rows = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
+                if allowed:
+                    allowed_doms = {a.split("@", 1)[1] for a in allowed if "@" in a}
+                    local_domains = [d.name for d in dom_rows if d.name.lower() in allowed_doms]
+                else:
+                    local_domains = [d.name for d in dom_rows]
             else:
-                local_domains = [d.name for d in dom_rows]
+                local_domains = [g["domain_name"] for g in grants]
 
-            q = db.query(Mailbox)
+            q = db.query(Mailbox).filter(_owner_filter_expr(user_id, adm))
             if not include_external:
                 q = q.filter(Mailbox.is_external == False)
             if allowed:
@@ -885,6 +981,8 @@ async def list_mailboxes(include_external: bool = True) -> dict[str, Any]:
                     "role": m.role or "personal",
                     "is_default": bool(m.is_default),
                     "is_vip": bool(m.is_vip),
+                    "is_temp": bool(getattr(m, "is_temp", False)),
+                    "expires_at": m_mod.format_utc_iso(m.expires_at) if getattr(m, "expires_at", None) else None,
                     "is_external": bool(m.is_external),
                     "provider": m.provider or "local",
                     "sync_status": m.sync_status or "ok",
@@ -892,11 +990,24 @@ async def list_mailboxes(include_external: bool = True) -> dict[str, Any]:
                     "unread_count": unread,
                     "created_at": m_mod.format_utc_iso(m.created_at),
                 })
-            return user_id, {
+            res_obj: Dict[str, Any] = {
                 "local_domains": local_domains,
                 "total": len(items),
                 "mailboxes": items,
             }
+            if not adm and user_obj is not None:
+                cap = get_admin_cap(user=user_obj)
+                active_temp = sum(1 for m in mbs if getattr(m, "is_temp", False) and not m.is_external)
+                res_obj["temp_grants"] = [
+                    {
+                        "domain": g["domain_name"],
+                        "prefix_mode": g["prefix_mode"],
+                        "namespace": g["namespace"],
+                    }
+                    for g in grants
+                ]
+                res_obj["temp_quota_remaining"] = max(0, int(cap.get("temp_quota", 20)) - active_temp)
+            return user_id, res_obj
 
     try:
         resolved_uid, res = await anyio.to_thread.run_sync(_impl)
@@ -935,22 +1046,60 @@ async def create_mailbox(
     domain: Optional[str] = None,
     name: Optional[str] = None,
     role: str = "bot",
+    ttl_hours: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Idempotently provision a local mailbox alias (<prefix>@<local_domain>). Requires allow_provision=true."""
+    """Provision a local mailbox (non-admins are strictly restricted to TTL temp mailboxes on granted domains; omit prefix when prefix_mode='random_only')."""
     t0 = time.perf_counter()
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         if not pol.get("allow_provision", False):
             raise PermissionError(
                 "POLICY_PROVISION_DISABLED: Mailbox provisioning is disabled in agent_policy (enable allow_provision in /account)."
             )
+        m_mod = _main_mod()
+
+        if not adm:
+            req_pfx: Optional[str] = None
+            req_dom: Optional[str] = (domain or "").strip().lower() or None
+            if address and "@" in address:
+                req_pfx, req_dom = address.strip().lower().split("@", 1)
+            elif prefix or address:
+                req_pfx = (prefix or address or "").strip().lower() or None
+            with SessionLocal() as db:
+                user_obj = db.query(User).filter(User.id == user_id).first()
+                if not user_obj:
+                    raise PermissionError("UNAUTHORIZED: User account not found.")
+                mb = create_temp_mailbox_for_user(
+                    db,
+                    user=user_obj,
+                    domain_name=req_dom,
+                    requested_prefix=req_pfx,
+                    name=strip_invisible_chars(name or "").strip()[:100] or None,
+                    ttl_hours=ttl_hours,
+                    allowed_addresses=pol.get("allowed_addresses") or None,
+                    provision_fn=m_mod.provision_system_mailbox,
+                    deprovision_fn=m_mod.deprovision_system_mailbox,
+                    validate_prefix_fn=m_mod.validate_mailbox_prefix,
+                    validate_domain_fn=m_mod.validate_domain_name,
+                    provision_error_cls=m_mod.SystemProvisioningError,
+                )
+                return user_id, {
+                    "status": "created",
+                    "id": mb.id,
+                    "address": mb.address,
+                    "domain": mb.domain.name if mb.domain else "",
+                    "name": mb.name,
+                    "role": mb.role,
+                    "is_temp": True,
+                    "expires_at": m_mod.format_utc_iso(mb.expires_at) if mb.expires_at else None,
+                }
+
         clean_role = (role or "bot").strip().lower()
         if clean_role not in VALID_MAILBOX_ROLES:
             raise ValueError(f"Invalid role '{role}'. Allowed: {', '.join(VALID_MAILBOX_ROLES)}.")
 
-        m_mod = _main_mod()
         if address and "@" in address:
             raw_pfx, raw_dom = address.strip().lower().split("@", 1)
             pfx = m_mod.validate_mailbox_prefix(raw_pfx)
@@ -981,6 +1130,8 @@ async def create_mailbox(
 
             existing = db.query(Mailbox).filter(Mailbox.address == full_address).first()
             if existing:
+                if existing.owner_id is not None and int(existing.owner_id) != user_id:
+                    raise PermissionError("MAILBOX_EXISTS: Address is already owned by another user.")
                 if not existing.is_external:
                     m_mod.provision_system_mailbox(dom_obj.name, pfx, strict=True)
                 return user_id, {
@@ -990,22 +1141,32 @@ async def create_mailbox(
                     "domain": dom_obj.name,
                     "name": existing.name,
                     "role": existing.role,
+                    "is_temp": bool(getattr(existing, "is_temp", False)),
+                    "expires_at": m_mod.format_utc_iso(existing.expires_at) if getattr(existing, "expires_at", None) else None,
                 }
 
+            expires_at = None
+            is_temp = False
+            if ttl_hours is not None:
+                is_temp = True
+                expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=max(1, min(int(ttl_hours), 8760)))
             mb = Mailbox(
                 domain_id=dom_obj.id,
+                owner_id=user_id,
                 prefix=pfx,
                 address=full_address,
                 name=strip_invisible_chars(name or pfx).strip()[:100] or pfx,
                 role=clean_role,
                 is_default=False,
+                is_temp=is_temp,
+                expires_at=expires_at,
             )
             db.add(mb)
             db.flush()
 
             lbl_ai = (
                 db.query(MailboxLabel)
-                .filter(MailboxLabel.name.in_(["自动化", "AI Agent 自动化"]))
+                .filter(or_(MailboxLabel.user_id == user_id, MailboxLabel.user_id.is_(None)), MailboxLabel.name.in_(["自动化", "AI Agent 自动化"]))
                 .order_by(MailboxLabel.id.asc())
                 .first()
             )
@@ -1084,7 +1245,7 @@ async def search_mails(
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         allowed = pol.get("allowed_addresses") or []
         clean_folder = (folder or "inbox").strip().lower()
         if clean_folder not in VALID_SEARCH_FOLDERS:
@@ -1105,29 +1266,48 @@ async def search_mails(
         safe_limit = max(1, min(int(limit or 10), 50))
         safe_offset = max(0, int(offset or 0))
 
+        with SessionLocal() as db:
+            eff_allowed = _effective_mcp_allowed_addresses(db, user_id, adm, pol)
+
         sync_state = "cached"
         if sync_external:
             if pol.get("allow_sync", True):
-                sync_state = _run_bounded_external_sync(
-                    address=address,
-                    domain=domain,
-                    allowed_addresses=allowed,
-                )
+                if eff_allowed is None or len(eff_allowed) > 0:
+                    sync_state = _run_bounded_external_sync(
+                        address=address,
+                        domain=domain,
+                        allowed_addresses=eff_allowed,
+                        owner_user_id=user_id,
+                        owner_is_admin=adm,
+                    )
             else:
                 sync_state = "sync_disabled"
 
         with SessionLocal() as db:
-            has_local_target = bool(address or domain or allowed)
-            m_mod.sync_maildir_to_db(
-                db,
-                force=has_local_target,
-                sync_external=False,
-                target_address=address,
-                target_domain=domain,
-                allowed_addresses=allowed or None,
-            )
+            if eff_allowed is None or len(eff_allowed) > 0:
+                has_local_target = bool(address or domain or eff_allowed)
+                m_mod.sync_maildir_to_db(
+                    db,
+                    force=has_local_target,
+                    sync_external=False,
+                    target_address=address,
+                    target_domain=domain,
+                    allowed_addresses=eff_allowed,
+                )
 
-            q = db.query(Mail).filter(Mail.is_deleted == False)
+            accessible_mb_ids = [
+                int(r[0]) for r in db.query(Mailbox.id).filter(_owner_filter_expr(user_id, adm)).all()
+            ]
+            if not accessible_mb_ids:
+                return user_id, {
+                    "total": 0,
+                    "count": 0,
+                    "next_offset": None,
+                    "sync_state": sync_state,
+                    "items": [],
+                }
+
+            q = db.query(Mail).filter(Mail.is_deleted == False, Mail.mailbox_id.in_(accessible_mb_ids))
             if clean_folder == "starred":
                 q = q.filter(Mail.is_starred == True, Mail.folder != "trash")
             elif clean_folder != "all":
@@ -1259,7 +1439,7 @@ async def wait_for_code(
     m_mod = _main_mod()
 
     try:
-        resolved_uid, pol = await anyio.to_thread.run_sync(_resolve_user_and_policy_sync, uid)
+        resolved_uid, resolved_is_admin, pol = await anyio.to_thread.run_sync(_resolve_user_context_sync, uid)
         allowed = pol.get("allowed_addresses") or []
         if address:
             _assert_mailbox_allowed(pol, address)
@@ -1321,29 +1501,40 @@ async def wait_for_code(
         poll_started_utc = datetime.now(timezone.utc) - timedelta(seconds=1)
 
         def _scan_once(imap_budget_sec: float) -> Tuple[Optional[Dict[str, Any]], str]:
+            with SessionLocal() as db_scope:
+                eff_allowed = _effective_mcp_allowed_addresses(db_scope, resolved_uid, resolved_is_admin, pol)
             cur_sync = "cached"
             if pol.get("allow_sync", True):
-                if imap_budget_sec >= 0.05:
+                if imap_budget_sec >= 0.05 and (eff_allowed is None or len(eff_allowed) > 0):
                     cur_sync = _run_bounded_external_sync(
                         address=address,
                         domain=None,
-                        allowed_addresses=allowed,
+                        allowed_addresses=eff_allowed,
                         deadline_sec=imap_budget_sec,
+                        owner_user_id=resolved_uid,
+                        owner_is_admin=resolved_is_admin,
                     )
             else:
                 cur_sync = "sync_disabled"
 
             with SessionLocal() as db:
-                has_local_target = bool(address or allowed)
-                m_mod.sync_maildir_to_db(
-                    db,
-                    force=has_local_target,
-                    sync_external=False,
-                    target_address=address,
-                    allowed_addresses=allowed or None,
-                )
+                if eff_allowed is None or len(eff_allowed) > 0:
+                    has_local_target = bool(address or eff_allowed)
+                    m_mod.sync_maildir_to_db(
+                        db,
+                        force=has_local_target,
+                        sync_external=False,
+                        target_address=address,
+                        allowed_addresses=eff_allowed,
+                    )
 
-                q = db.query(Mail).filter(Mail.is_deleted == False, Mail.folder == "inbox")
+                accessible_mb_ids = [
+                    int(r[0]) for r in db.query(Mailbox.id).filter(_owner_filter_expr(resolved_uid, resolved_is_admin)).all()
+                ]
+                if not accessible_mb_ids:
+                    return None, cur_sync
+
+                q = db.query(Mail).filter(Mail.is_deleted == False, Mail.folder == "inbox", Mail.mailbox_id.in_(accessible_mb_ids))
                 if address:
                     addr = address.strip().lower()
                     if "@" in addr:
@@ -1463,14 +1654,14 @@ async def read_mail(
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, str, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         safe_max = max(200, min(int(max_chars or 4000), 16000))
         safe_offset = max(0, int(body_offset or 0))
         m_mod = _main_mod()
 
         with SessionLocal() as db:
             m = db.query(Mail).filter(Mail.id == int(mail_id), Mail.is_deleted == False).first()
-            if not m:
+            if not m and adm:
                 m_mod.sync_maildir_to_db(
                     db,
                     force=False,
@@ -1480,6 +1671,8 @@ async def read_mail(
                 m = db.query(Mail).filter(Mail.id == int(mail_id), Mail.is_deleted == False).first()
             if not m:
                 raise LookupError(f"MAIL_NOT_FOUND: mail_id={mail_id} not found.")
+            if not _mailbox_owned_by(m.mailbox, user_id, adm):
+                raise _PolicyHiddenMailError(f"MAIL_NOT_FOUND: mail_id={mail_id} not found.")
 
             mb_addr = m.mailbox.address if m.mailbox else ""
             _assert_mail_record_allowed(pol, m.id, mb_addr)
@@ -1574,12 +1767,17 @@ async def read_attachment(
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, str, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         safe_max = max(200, min(int(max_chars or 6000), 16000))
         safe_offset = max(0, int(offset or 0))
         m_mod = _main_mod()
 
-        mb_addr, msg = _load_mime_message_detached(mail_id=int(mail_id), policy=pol)
+        mb_addr, msg = _load_mime_message_detached(
+            mail_id=int(mail_id),
+            policy=pol,
+            owner_user_id=user_id,
+            owner_is_admin=adm,
+        )
         if not msg:
             raise LookupError("ATTACHMENT_MIME_UNAVAILABLE: Raw MIME message file is not available.")
 
@@ -1669,7 +1867,7 @@ async def triage_mails(
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         with SessionLocal() as db:
             res = execute_triage_mails(
                 db,
@@ -1681,6 +1879,8 @@ async def triage_mails(
                 tags=tags,
                 summary=summary,
                 category=category,
+                owner_user_id=user_id,
+                owner_is_admin=adm,
             )
             return user_id, res
 
@@ -1729,7 +1929,7 @@ async def create_draft(
     uid = MCP_CURRENT_USER_ID.get()
 
     def _impl() -> Tuple[int, Dict[str, Any]]:
-        user_id, pol = _resolve_user_and_policy_sync(uid)
+        user_id, adm, pol = _resolve_user_context_sync(uid)
         with SessionLocal() as db:
             res = execute_create_draft(
                 db,
@@ -1739,6 +1939,8 @@ async def create_draft(
                 text=text,
                 from_address=from_address,
                 reply_to_mail_id=reply_to_mail_id,
+                owner_user_id=user_id,
+                owner_is_admin=adm,
             )
             return user_id, res
 

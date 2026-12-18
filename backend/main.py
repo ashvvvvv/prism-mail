@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from starlette.routing import Route
 
 from agent_sanitizer import (
@@ -47,13 +47,32 @@ from agent_sanitizer import (
 )
 from database import (
     DATA_DIR, SessionLocal, init_db, User, Domain, Mailbox,
-    MailboxGroup, MailboxLabel, MailboxLabelMapping, Mail, Tag
+    MailboxGroup, MailboxLabel, MailboxLabelMapping, Mail, Tag,
+    UserDomainGrant, MailboxHistory,
 )
 from auth_portal import (
     register_auth_middleware_and_routes,
     get_active_ui_prefs,
     get_agent_policy,
+    get_admin_cap,
+    get_current_user_id,
+    get_primary_admin,
+    get_user_accessible_mailbox_ids,
+    get_user_temp_grants,
+    is_user_admin,
     normalize_agent_policy,
+    compute_effective_agent_policy,
+    owned_mailbox_filter,
+    owned_user_id_filter,
+    require_admin_user,
+    require_current_user,
+)
+from multi_user import (
+    create_temp_mailbox_for_user,
+    record_mailbox_history,
+    register_multi_user_routes,
+    sweep_expired_temp_mailboxes,
+    _map_temp_error,
 )
 from mcp_server import (
     execute_create_draft,
@@ -1107,8 +1126,8 @@ def sync_maildir_to_db(
                     return
                 allowed_domains = {d for d, _ in allowed_pairs}
 
-        # 1. Ensure master user exists
-        user = db.query(User).first()
+        # 1. Ensure master admin user exists
+        user = get_primary_admin(db)
         if not user:
             user = User(
                 username="admin",
@@ -1142,8 +1161,8 @@ def sync_maildir_to_db(
             user.settings = u_settings
             db.commit()
 
-        grp_by_name = {g.name: g for g in db.query(MailboxGroup).all()}
-        lbl_by_name = {l.name: l for l in db.query(MailboxLabel).all()}
+        grp_by_name = {g.name: g for g in db.query(MailboxGroup).filter(owned_user_id_filter(MailboxGroup.user_id, user)).all()}
+        lbl_by_name = {l.name: l for l in db.query(MailboxLabel).filter(owned_user_id_filter(MailboxLabel.user_id, user)).all()}
 
         grp_core = grp_by_name.get("常用邮箱") or grp_by_name.get("核心日常与管理")
         grp_alert = grp_by_name.get("服务通知") or grp_by_name.get("监控与运维告警")
@@ -1240,6 +1259,7 @@ def sync_maildir_to_db(
                 if not mb:
                     mb = Mailbox(
                         domain_id=domain.id,
+                        owner_id=user.id,
                         group_id=target_group.id if target_group else None,
                         role=role,
                         prefix=prefix,
@@ -2110,6 +2130,32 @@ def backfill_all_external_mailboxes(max_fetch: int = 30) -> int:
     return total_new
 
 
+def _sync_user_maildir(db: Session, user: User, force: bool = False, sync_external: Optional[bool] = None) -> None:
+    """Sync Maildir scoped to `user` (full scan for admin, owned-address scan for members)."""
+    if is_user_admin(user):
+        sync_maildir_to_db(db, force=force, sync_external=sync_external)
+        return
+    local_addrs = [
+        r[0]
+        for r in db.query(Mailbox.address)
+        .filter(Mailbox.owner_id == user.id, Mailbox.is_external == False)
+        .all()
+    ]
+    if local_addrs:
+        sync_maildir_to_db(db, force=force, sync_external=False, allowed_addresses=local_addrs)
+    if force and sync_external is not False:
+        ext_mbs = (
+            db.query(Mailbox)
+            .filter(Mailbox.owner_id == user.id, Mailbox.is_external == True)
+            .all()
+        )
+        for mb in ext_mbs:
+            try:
+                sync_single_external_mailbox(db, mb, max_fetch=20, mode="realtime")
+            except Exception:
+                pass
+
+
 def sync_target_external_mailboxes_for_agent(
     db: Session,
     mailbox_id: Optional[int] = None,
@@ -2117,9 +2163,16 @@ def sync_target_external_mailboxes_for_agent(
     domain: Optional[str] = None,
     allowed_addresses: Optional[List[str]] = None,
     min_interval_sec: float = EXT_TARGETED_SYNC_MIN_INTERVAL_SEC,
+    owner_user_id: Optional[int] = None,
+    owner_is_admin: bool = True,
 ) -> int:
     """Sync only explicitly targeted external mailbox(es) with per-mailbox rate limiting."""
     q = db.query(Mailbox).filter(Mailbox.is_external == True)
+    if owner_user_id is not None:
+        if owner_is_admin:
+            q = q.filter(or_(Mailbox.owner_id == int(owner_user_id), Mailbox.owner_id.is_(None)))
+        else:
+            q = q.filter(Mailbox.owner_id == int(owner_user_id))
     has_narrow_target = False
     if mailbox_id:
         q = q.filter(Mailbox.id == mailbox_id)
@@ -2135,11 +2188,15 @@ def sync_target_external_mailboxes_for_agent(
         dom = domain.strip().lower()
         q = q.join(Domain).filter(Domain.name == dom)
         has_narrow_target = True
-    elif allowed_addresses and len(allowed_addresses) <= 3:
+    elif allowed_addresses is not None and len(allowed_addresses) <= 3:
+        if not allowed_addresses:
+            return 0
         q = q.filter(Mailbox.address.in_(allowed_addresses))
         has_narrow_target = True
 
     if not has_narrow_target:
+        if owner_user_id is not None and not owner_is_admin:
+            return 0
         if (time.time() - _last_ext_sync_ts) >= 15.0:
             threading.Thread(
                 target=sync_all_external_mailboxes,
@@ -2178,6 +2235,15 @@ def sync_target_external_mailboxes_for_agent(
 def _external_imap_daemon_loop():
     while True:
         time.sleep(45)
+        try:
+            with SessionLocal() as sweep_db:
+                sweep_expired_temp_mailboxes(
+                    sweep_db,
+                    deprovision_fn=deprovision_system_mailbox,
+                    cleanup_cache_fn=_cleanup_mail_cache_files,
+                )
+        except Exception as e:
+            print("Temp mailbox sweep notice:", e)
         try:
             sync_all_external_mailboxes(force=False)
             backfill_all_external_mailboxes(max_fetch=30)
@@ -2251,8 +2317,8 @@ def get_branding():
 
 @app.get("/api/appearance/effective")
 @app.get("/api/user/appearance")
-def get_appearance(db: Session = Depends(get_db)):
-    user = db.query(User).first()
+def get_appearance(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
     return {
         "theme": user.theme_mode if user else "dark",
         "primary_color": "#6366f1"
@@ -2264,14 +2330,22 @@ def get_announcement():
 
 # ----------------- USER PROFILE -----------------
 @app.get("/api/user/profile")
-def get_profile(db: Session = Depends(get_db)):
-    user = db.query(User).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    domain_count = db.query(Domain).filter(Domain.user_id == user.id).count()
-    mailbox_count = db.query(Mailbox).count()
-    total_mails = db.query(Mail).filter(Mail.is_deleted == False).count()
+def get_profile(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
+    mb_ids = get_user_accessible_mailbox_ids(db, user)
+    if adm:
+        domain_count = db.query(Domain).filter(Domain.is_external == False).count()
+    else:
+        grants = get_user_temp_grants(db, user)
+        owned_dom_ids = {
+            r[0] for r in db.query(Mailbox.domain_id).filter(Mailbox.owner_id == user.id).distinct().all()
+        } if mb_ids else set()
+        domain_count = len(owned_dom_ids | {g["domain_id"] for g in grants})
+    total_mails = (
+        db.query(Mail).filter(Mail.is_deleted == False, Mail.mailbox_id.in_(mb_ids)).count()
+        if mb_ids else 0
+    )
 
     return {
         "id": user.id,
@@ -2280,9 +2354,10 @@ def get_profile(db: Session = Depends(get_db)):
         "email": user.email,
         "avatar": user.avatar,
         "role": user.role,
+        "is_admin": adm,
         "stats": {
             "domains": domain_count,
-            "mailboxes": mailbox_count,
+            "mailboxes": len(mb_ids),
             "total_mails": total_mails
         }
     }
@@ -2293,14 +2368,36 @@ class DomainCreate(BaseModel):
     description: Optional[str] = ""
 
 @app.get("/api/domains")
-def list_domains(db: Session = Depends(get_db)):
-    sync_maildir_to_db(db)
-    domains = db.query(Domain).all()
+def list_domains(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
+    _sync_user_maildir(db, user)
+    grants = get_user_temp_grants(db, user)
+    grant_by_dom = {g["domain_id"]: g for g in grants}
+    cap = get_admin_cap(user=user)
+    owned_mbs = (
+        db.query(Mailbox)
+        .filter(owned_mailbox_filter(user))
+        .order_by(Mailbox.sort_order.asc(), Mailbox.id.asc())
+        .all()
+    )
+    mbs_by_dom: Dict[int, List[Mailbox]] = {}
+    for m in owned_mbs:
+        mbs_by_dom.setdefault(m.domain_id, []).append(m)
+
+    domains = db.query(Domain).order_by(Domain.id.asc()).all()
     res = []
     for d in domains:
+        is_ext_dom = bool(getattr(d, "is_external", False))
+        dom_mbs = mbs_by_dom.get(d.id, [])
+        g = grant_by_dom.get(d.id)
+        if is_ext_dom and not dom_mbs:
+            continue
+        if not adm and not dom_mbs and g is None:
+            continue
         mbs = []
         domain_unread = 0
-        for m in sorted(d.mailboxes, key=lambda item: (item.sort_order or 0, item.id)):
+        for m in dom_mbs:
             unread = db.query(Mail).filter(
                 Mail.mailbox_id == m.id,
                 Mail.is_read == False,
@@ -2310,6 +2407,7 @@ def list_domains(db: Session = Depends(get_db)):
             domain_unread += unread
             mbs.append({
                 "id": m.id,
+                "owner_id": m.owner_id,
                 "prefix": m.prefix,
                 "address": m.address,
                 "name": m.name,
@@ -2318,6 +2416,8 @@ def list_domains(db: Session = Depends(get_db)):
                 "group_name": m.group.name if m.group else "未分组",
                 "role": m.role,
                 "is_vip": m.is_vip,
+                "is_temp": bool(getattr(m, "is_temp", False)),
+                "expires_at": format_utc_iso(m.expires_at) if getattr(m, "expires_at", None) else None,
                 "is_external": bool(m.is_external),
                 "provider": m.provider or "local",
                 "imap_host": m.imap_host or "",
@@ -2331,24 +2431,29 @@ def list_domains(db: Session = Depends(get_db)):
                 "created_at": format_utc_iso(m.created_at)
             })
 
-        res.append({
+        entry: Dict[str, Any] = {
             "id": d.id,
             "name": d.name,
             "description": d.description,
             "is_verified": d.is_verified,
-            "is_external": bool(getattr(d, "is_external", False)),
+            "is_external": is_ext_dom,
+            "can_create_temp": bool((not is_ext_dom) and (adm or (cap.get("allow_temp_provision", True) and g is not None))),
+            "prefix_mode": g["prefix_mode"] if g else ("namespaced_custom" if adm else None),
+            "namespace": g["namespace"] if g else None,
             "mailboxes": mbs,
             "total_mailboxes": len(mbs),
             "unread_count": domain_unread,
-            "dns_records": {
+            "created_at": format_utc_iso(d.created_at)
+        }
+        if adm:
+            entry["dns_records"] = {
                 "mx": d.mx_record,
                 "spf": d.spf_record,
                 "dkim_selector": d.dkim_selector,
                 "dkim_value": d.dkim_public_key,
                 "dmarc": d.dmarc_record
-            },
-            "created_at": format_utc_iso(d.created_at)
-        })
+            }
+        res.append(entry)
     return res
 
 def _cleanup_mail_cache_files(mails: List[Mail], mailbox_ids: Optional[List[int]] = None) -> None:
@@ -2378,8 +2483,8 @@ def _cleanup_mail_cache_files(mails: List[Mail], mailbox_ids: Optional[List[int]
 
 
 @app.post("/api/domains")
-def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
-    user = db.query(User).first()
+def create_domain(payload: DomainCreate, request: Request, db: Session = Depends(get_db)):
+    user = require_admin_user(request, db, session_only=True)
     name = validate_domain_name(payload.name)
 
     if db.query(Domain).filter(Domain.name == name).first():
@@ -2399,6 +2504,7 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
     # Automatically create default admin mailbox
     default_mb = Mailbox(
         domain_id=domain.id,
+        owner_id=user.id,
         prefix="admin",
         address=f"admin@{name}",
         name="主邮箱",
@@ -2438,7 +2544,8 @@ def create_domain(payload: DomainCreate, db: Session = Depends(get_db)):
     }
 
 @app.delete("/api/domains/{domain_id}")
-def delete_domain(domain_id: int, db: Session = Depends(get_db)):
+def delete_domain(domain_id: int, request: Request, db: Session = Depends(get_db)):
+    require_admin_user(request, db, session_only=True)
     d = db.query(Domain).filter(Domain.id == domain_id).first()
     if not d:
         raise HTTPException(status_code=404, detail="Domain not found")
@@ -2454,6 +2561,10 @@ def delete_domain(domain_id: int, db: Session = Depends(get_db)):
     mb_ids = [mb.id for mb in mb_list]
     mails_to_clean = db.query(Mail).filter(Mail.mailbox_id.in_(mb_ids)).all() if mb_ids else []
     _cleanup_mail_cache_files(mails_to_clean, mailbox_ids=mb_ids)
+    db.query(UserDomainGrant).filter(UserDomainGrant.domain_id == d.id).delete()
+    db.query(MailboxHistory).filter(MailboxHistory.domain_id == d.id).update(
+        {MailboxHistory.domain_id: None}, synchronize_session=False
+    )
     db.delete(d)
     db.commit()
     return {"status": "deleted"}
@@ -2465,7 +2576,8 @@ class MailboxCreate(BaseModel):
     role: Optional[str] = "personal"
 
 @app.post("/api/domains/{domain_id}/mailboxes")
-def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, db: Session = Depends(get_db)):
+def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, request: Request, db: Session = Depends(get_db)):
+    user = require_admin_user(request, db, session_only=True)
     domain = db.query(Domain).filter(Domain.id == domain_id).first()
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
@@ -2480,6 +2592,7 @@ def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, db: Sess
 
     mb = Mailbox(
         domain_id=domain.id,
+        owner_id=user.id,
         group_id=payload.group_id if payload.group_id and payload.group_id > 0 else None,
         role=payload.role or "personal",
         prefix=pfx,
@@ -2493,7 +2606,7 @@ def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, db: Sess
     # Ensure default label mapping if none
     lbl_core = (
         db.query(MailboxLabel)
-        .filter(MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
+        .filter(owned_user_id_filter(MailboxLabel.user_id, user), MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
         .order_by(MailboxLabel.id.asc())
         .first()
     )
@@ -2522,10 +2635,17 @@ def create_mailbox_under_domain(domain_id: int, payload: MailboxCreate, db: Sess
     }
 
 @app.delete("/api/mailboxes/{mailbox_id}")
-def delete_mailbox(mailbox_id: int, db: Session = Depends(get_db)):
-    mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id).first()
+def delete_mailbox(mailbox_id: int, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
+    if adm:
+        mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id).first()
+    else:
+        mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id, Mailbox.owner_id == user.id).first()
     if not mb:
         raise HTTPException(status_code=404, detail="Mailbox not found")
+    if not adm and not mb.is_external and not getattr(mb, "is_temp", False):
+        raise HTTPException(status_code=403, detail="持久域名邮箱需联系管理员删除")
     domain = mb.domain
     domain_name = domain.name if domain else "example.com"
     pfx = mb.prefix
@@ -2535,6 +2655,7 @@ def delete_mailbox(mailbox_id: int, db: Session = Depends(get_db)):
             deprovision_system_mailbox(domain_name, pfx, strict=True)
         except SystemProvisioningError as exc:
             raise HTTPException(status_code=500, detail=f"系统邮箱停用或归档失败: {exc}")
+        record_mailbox_history(db, mb, end_reason="admin_deleted" if adm else "user_deleted")
     mails_to_clean = db.query(Mail).filter(Mail.mailbox_id == mb.id).all()
     _cleanup_mail_cache_files(mails_to_clean, mailbox_ids=[mb.id])
     db.query(MailboxLabelMapping).filter(MailboxLabelMapping.mailbox_id == mb.id).delete()
@@ -2583,7 +2704,10 @@ def list_external_providers():
     return list(EXTERNAL_PROVIDERS.values())
 
 @app.post("/api/external-mailboxes/test")
-def api_test_external_mailbox(payload: ExternalMailboxPayload, db: Session = Depends(get_db)):
+def api_test_external_mailbox(payload: ExternalMailboxPayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    if not is_user_admin(user) and not get_admin_cap(user=user).get("can_add_external", True):
+        raise HTTPException(status_code=403, detail="管理员未开启您的外部邮箱绑定权限")
     addr = payload.address.strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="请输入完整的邮箱地址（如 example@gmail.com 或 123456@qq.com）")
@@ -2600,6 +2724,10 @@ def api_test_external_mailbox(payload: ExternalMailboxPayload, db: Session = Dep
         raise HTTPException(status_code=400, detail="请填写 IMAP 服务器地址")
 
     existing_mb = db.query(Mailbox).filter(Mailbox.address == addr).first()
+    if existing_mb and existing_mb.owner_id is not None and existing_mb.owner_id != user.id:
+        raise HTTPException(status_code=409, detail="该外部邮箱地址已被其他账号绑定")
+    if existing_mb and existing_mb.owner_id is None and not is_user_admin(user):
+        raise HTTPException(status_code=409, detail="该外部邮箱地址已被其他账号绑定")
     effective_pwd = _resolve_external_auth_password(payload.auth_password, existing_mb, cfg)
 
     res = test_external_mailbox_connection(
@@ -2624,6 +2752,9 @@ def api_test_external_mailbox(payload: ExternalMailboxPayload, db: Session = Dep
 
 @app.post("/api/external-mailboxes")
 def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    if not is_user_admin(user) and not get_admin_cap(user=user).get("can_add_external", True):
+        raise HTTPException(status_code=403, detail="管理员未开启您的外部邮箱绑定权限")
     addr = payload.address.strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="请输入完整的邮箱地址（如 example@gmail.com 或 123456@qq.com）")
@@ -2640,6 +2771,11 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
     existing_mb = db.query(Mailbox).filter(Mailbox.address == addr).first()
     if existing_mb and not getattr(existing_mb, "is_external", False):
         raise HTTPException(status_code=400, detail="本地系统邮箱不支持原地覆盖为外部互联邮箱")
+    if existing_mb:
+        if (existing_mb.owner_id is not None and existing_mb.owner_id != user.id) or (
+            existing_mb.owner_id is None and not is_user_admin(user)
+        ):
+            raise HTTPException(status_code=409, detail="该外部邮箱地址已被其他账号绑定")
 
     cfg = resolve_external_provider_config(
         address=addr,
@@ -2665,13 +2801,13 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
     )
     clean_pwd = conn_res["clean_password"]
 
-    user = db.query(User).first()
+    primary_admin = get_primary_admin(db)
     domain = db.query(Domain).filter(Domain.name == dom_name).first()
     if domain and not getattr(domain, "is_external", False):
         raise HTTPException(status_code=400, detail="本地自建域名不支持覆盖接入为外部互联邮箱")
     if not domain:
         domain = Domain(
-            user_id=user.id if user else 1,
+            user_id=primary_admin.id if primary_admin else user.id,
             name=dom_name,
             description=f"外部互联邮箱 (@{dom_name})",
             is_verified=True,
@@ -2683,8 +2819,10 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         db.commit()
         db.refresh(domain)
 
-    mb = db.query(Mailbox).filter(Mailbox.address == addr).first()
+    mb = db.query(Mailbox).filter(Mailbox.address == addr, owned_mailbox_filter(user)).first()
     if mb:
+        if mb.owner_id is None:
+            mb.owner_id = user.id
         if not getattr(mb, "is_external", False):
             raise HTTPException(status_code=400, detail="本地系统邮箱不支持原地覆盖为外部互联邮箱")
         prev_sync_history = bool(getattr(mb, "sync_history", True))
@@ -2714,12 +2852,13 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         initial_sync_history = bool(payload.sync_history) if payload.sync_history is not None else False
         grp_core = (
             db.query(MailboxGroup)
-            .filter(MailboxGroup.name.in_(["常用邮箱", "核心日常与管理"]))
+            .filter(owned_user_id_filter(MailboxGroup.user_id, user), MailboxGroup.name.in_(["常用邮箱", "核心日常与管理"]))
             .order_by(MailboxGroup.id.asc())
             .first()
         )
         mb = Mailbox(
             domain_id=domain.id,
+            owner_id=user.id,
             group_id=grp_core.id if grp_core else None,
             role="personal",
             prefix=pfx,
@@ -2742,17 +2881,17 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
         db.commit()
         db.refresh(mb)
 
-    # Set business labels
+    # Set business labels (scoped to current user)
     if payload.label_ids is not None:
         db.query(MailboxLabelMapping).filter(MailboxLabelMapping.mailbox_id == mb.id).delete()
         for lid in payload.label_ids:
-            if db.query(MailboxLabel).filter(MailboxLabel.id == lid).first():
+            if db.query(MailboxLabel).filter(MailboxLabel.id == lid, owned_user_id_filter(MailboxLabel.user_id, user)).first():
                 db.add(MailboxLabelMapping(mailbox_id=mb.id, label_id=lid))
         db.commit()
     elif is_new_ext_mb and len(mb.labels) == 0:
         lbl_core = (
             db.query(MailboxLabel)
-            .filter(MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
+            .filter(owned_user_id_filter(MailboxLabel.user_id, user), MailboxLabel.name.in_(["常用邮箱", "核心日常与管理"]))
             .order_by(MailboxLabel.id.asc())
             .first()
         )
@@ -2784,7 +2923,8 @@ def create_or_update_external_mailbox(payload: ExternalMailboxPayload, request: 
 
 @app.post("/api/external-mailboxes/{mailbox_id}/sync")
 def manual_sync_external_mailbox(mailbox_id: int, request: Request, db: Session = Depends(get_db)):
-    mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id).first()
+    user = require_current_user(request, db)
+    mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id, owned_mailbox_filter(user)).first()
     if not mb or not mb.is_external:
         raise HTTPException(status_code=404, detail="未找到该外部邮箱")
     _check_agent_policy(request, target_address=mb.address, is_sync=True)
@@ -2849,12 +2989,19 @@ class UserSettingsUpdate(BaseModel):
     settings: Optional[dict] = None
 
 @app.get("/api/mailbox-labels")
-def list_mailbox_labels(db: Session = Depends(get_db)):
-    sync_maildir_to_db(db)
-    labels = db.query(MailboxLabel).order_by(MailboxLabel.sort_order.asc(), MailboxLabel.id.asc()).all()
+def list_mailbox_labels(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    _sync_user_maildir(db, user)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
+    labels = (
+        db.query(MailboxLabel)
+        .filter(owned_user_id_filter(MailboxLabel.user_id, user))
+        .order_by(MailboxLabel.sort_order.asc(), MailboxLabel.id.asc())
+        .all()
+    )
     res = []
     for l in labels:
-        mbs = l.mailboxes
+        mbs = [m for m in l.mailboxes if m.id in accessible_ids]
         unread = sum(
             db.query(Mail).filter(
                 Mail.mailbox_id == m.id,
@@ -2878,12 +3025,15 @@ def list_mailbox_labels(db: Session = Depends(get_db)):
     return res
 
 @app.post("/api/mailbox-labels")
-def create_mailbox_label(payload: LabelCreate, db: Session = Depends(get_db)):
-    user = db.query(User).first()
+def create_mailbox_label(payload: LabelCreate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
     if payload.sort_order and payload.sort_order > 0:
         next_sort = payload.sort_order
     else:
-        existing_orders = [x[0] or 0 for x in db.query(MailboxLabel.sort_order).all()]
+        existing_orders = [
+            x[0] or 0
+            for x in db.query(MailboxLabel.sort_order).filter(owned_user_id_filter(MailboxLabel.user_id, user)).all()
+        ]
         next_sort = (max(existing_orders) + 1) if existing_orders else 1
     l = MailboxLabel(
         user_id=user.id,
@@ -2903,10 +3053,13 @@ class LabelReorderPayload(BaseModel):
 
 @app.post("/api/mailbox-labels/reorder")
 @app.put("/api/mailbox-labels/reorder")
-def reorder_mailbox_labels(payload: LabelReorderPayload, db: Session = Depends(get_db)):
+def reorder_mailbox_labels(payload: LabelReorderPayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
     for idx, lid in enumerate(payload.label_ids):
         if lid and lid > 0:
-            lbl = db.query(MailboxLabel).filter(MailboxLabel.id == lid).first()
+            lbl = db.query(MailboxLabel).filter(
+                MailboxLabel.id == lid, owned_user_id_filter(MailboxLabel.user_id, user)
+            ).first()
             if lbl:
                 lbl.sort_order = idx + 1
     db.commit()
@@ -2921,22 +3074,29 @@ class MailboxReorderPayload(BaseModel):
 
 @app.post("/api/mailboxes/reorder")
 @app.put("/api/mailboxes/reorder")
-def reorder_mailboxes(payload: MailboxReorderPayload, db: Session = Depends(get_db)):
+def reorder_mailboxes(payload: MailboxReorderPayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     ordered_ids: List[int] = []
     seen = set()
     for mid in payload.mailbox_ids:
-        if mid and mid > 0 and mid not in seen:
+        if mid and mid > 0 and mid in accessible_ids and mid not in seen:
             ordered_ids.append(mid)
             seen.add(mid)
 
     if payload.label_id is not None and payload.label_id > 0:
+        lbl = db.query(MailboxLabel).filter(
+            MailboxLabel.id == payload.label_id, owned_user_id_filter(MailboxLabel.user_id, user)
+        ).first()
+        if not lbl:
+            raise HTTPException(status_code=404, detail="Label not found")
         mappings = (
             db.query(MailboxLabelMapping)
-            .filter(MailboxLabelMapping.label_id == payload.label_id)
+            .filter(MailboxLabelMapping.label_id == lbl.id)
             .order_by(MailboxLabelMapping.sort_order.asc(), MailboxLabelMapping.id.asc())
             .all()
         )
-        map_by_mb = {m.mailbox_id: m for m in mappings}
+        map_by_mb = {m.mailbox_id: m for m in mappings if m.mailbox_id in accessible_ids}
         rank = 1
         for mid in ordered_ids:
             row = map_by_mb.pop(mid, None)
@@ -2948,11 +3108,14 @@ def reorder_mailboxes(payload: MailboxReorderPayload, db: Session = Depends(get_
                 row.sort_order = rank
                 rank += 1
     else:
-        q = db.query(Mailbox)
+        q = db.query(Mailbox).filter(owned_mailbox_filter(user))
         if payload.domain_id is not None and payload.domain_id > 0:
             q = q.filter(Mailbox.domain_id == payload.domain_id)
         elif payload.label_id == 0:
-            assigned_subq = db.query(MailboxLabelMapping.mailbox_id).distinct()
+            user_lbl_ids = db.query(MailboxLabel.id).filter(owned_user_id_filter(MailboxLabel.user_id, user))
+            assigned_subq = db.query(MailboxLabelMapping.mailbox_id).filter(
+                MailboxLabelMapping.label_id.in_(user_lbl_ids)
+            ).distinct()
             q = q.filter(Mailbox.id.notin_(assigned_subq))
         scope_mbs = q.order_by(Mailbox.sort_order.asc(), Mailbox.id.asc()).all()
         mb_by_id = {m.id: m for m in scope_mbs}
@@ -2963,7 +3126,7 @@ def reorder_mailboxes(payload: MailboxReorderPayload, db: Session = Depends(get_
                 mb_obj.sort_order = rank
                 rank += 1
             else:
-                direct_mb = db.query(Mailbox).filter(Mailbox.id == mid).first()
+                direct_mb = db.query(Mailbox).filter(Mailbox.id == mid, owned_mailbox_filter(user)).first()
                 if direct_mb is not None:
                     direct_mb.sort_order = rank
                     rank += 1
@@ -2976,8 +3139,11 @@ def reorder_mailboxes(payload: MailboxReorderPayload, db: Session = Depends(get_
     return {"status": "success", "mailbox_ids": ordered_ids}
 
 @app.patch("/api/mailbox-labels/{label_id}")
-def update_mailbox_label(label_id: int, payload: LabelUpdate, db: Session = Depends(get_db)):
-    l = db.query(MailboxLabel).filter(MailboxLabel.id == label_id).first()
+def update_mailbox_label(label_id: int, payload: LabelUpdate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    l = db.query(MailboxLabel).filter(
+        MailboxLabel.id == label_id, owned_user_id_filter(MailboxLabel.user_id, user)
+    ).first()
     if not l:
         raise HTTPException(status_code=404, detail="Label not found")
     if payload.name is not None: l.name = payload.name.strip()
@@ -2989,28 +3155,36 @@ def update_mailbox_label(label_id: int, payload: LabelUpdate, db: Session = Depe
     return {"status": "success"}
 
 @app.delete("/api/mailbox-labels/{label_id}")
-def delete_mailbox_label(label_id: int, db: Session = Depends(get_db)):
-    l = db.query(MailboxLabel).filter(MailboxLabel.id == label_id).first()
+def delete_mailbox_label(label_id: int, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    l = db.query(MailboxLabel).filter(
+        MailboxLabel.id == label_id, owned_user_id_filter(MailboxLabel.user_id, user)
+    ).first()
     if not l:
         raise HTTPException(status_code=404, detail="Label not found")
-    user = db.query(User).first()
-    if user:
-        u_settings = dict(user.settings or {})
-        if not u_settings.get("default_labels_initialized"):
-            u_settings["default_labels_initialized"] = True
-            user.settings = u_settings
+    u_settings = dict(user.settings or {})
+    if not u_settings.get("default_labels_initialized"):
+        u_settings["default_labels_initialized"] = True
+        user.settings = u_settings
     db.query(MailboxLabelMapping).filter(MailboxLabelMapping.label_id == label_id).delete()
     db.delete(l)
     db.commit()
     return {"status": "deleted", "id": label_id}
 
 @app.get("/api/groups")
-def list_groups(db: Session = Depends(get_db)):
-    sync_maildir_to_db(db)
-    groups = db.query(MailboxGroup).order_by(MailboxGroup.sort_order.asc(), MailboxGroup.id.asc()).all()
+def list_groups(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    _sync_user_maildir(db, user)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
+    groups = (
+        db.query(MailboxGroup)
+        .filter(owned_user_id_filter(MailboxGroup.user_id, user))
+        .order_by(MailboxGroup.sort_order.asc(), MailboxGroup.id.asc())
+        .all()
+    )
     res = []
     for g in groups:
-        mbs = g.mailboxes
+        mbs = [m for m in g.mailboxes if m.id in accessible_ids]
         unread = sum(
             db.query(Mail).filter(
                 Mail.mailbox_id == m.id,
@@ -3034,8 +3208,8 @@ def list_groups(db: Session = Depends(get_db)):
     return res
 
 @app.post("/api/groups")
-def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
-    user = db.query(User).first()
+def create_group(payload: GroupCreate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
     g = MailboxGroup(
         user_id=user.id,
         name=payload.name.strip(),
@@ -3050,8 +3224,11 @@ def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
     return {"status": "success", "id": g.id, "name": g.name}
 
 @app.patch("/api/groups/{group_id}")
-def update_group(group_id: int, payload: GroupUpdate, db: Session = Depends(get_db)):
-    g = db.query(MailboxGroup).filter(MailboxGroup.id == group_id).first()
+def update_group(group_id: int, payload: GroupUpdate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    g = db.query(MailboxGroup).filter(
+        MailboxGroup.id == group_id, owned_user_id_filter(MailboxGroup.user_id, user)
+    ).first()
     if not g:
         raise HTTPException(status_code=404, detail="Group not found")
     if payload.name is not None: g.name = payload.name.strip()
@@ -3063,16 +3240,17 @@ def update_group(group_id: int, payload: GroupUpdate, db: Session = Depends(get_
     return {"status": "success"}
 
 @app.delete("/api/groups/{group_id}")
-def delete_group(group_id: int, db: Session = Depends(get_db)):
-    g = db.query(MailboxGroup).filter(MailboxGroup.id == group_id).first()
+def delete_group(group_id: int, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    g = db.query(MailboxGroup).filter(
+        MailboxGroup.id == group_id, owned_user_id_filter(MailboxGroup.user_id, user)
+    ).first()
     if not g:
         raise HTTPException(status_code=404, detail="Group not found")
-    user = db.query(User).first()
-    if user:
-        u_settings = dict(user.settings or {})
-        if not u_settings.get("default_labels_initialized"):
-            u_settings["default_labels_initialized"] = True
-            user.settings = u_settings
+    u_settings = dict(user.settings or {})
+    if not u_settings.get("default_labels_initialized"):
+        u_settings["default_labels_initialized"] = True
+        user.settings = u_settings
     for mb in g.mailboxes:
         mb.group_id = None
     db.delete(g)
@@ -3080,8 +3258,9 @@ def delete_group(group_id: int, db: Session = Depends(get_db)):
     return {"status": "deleted", "id": group_id}
 
 @app.patch("/api/mailboxes/{mailbox_id}/metadata")
-def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db: Session = Depends(get_db)):
-    mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id).first()
+def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    mb = db.query(Mailbox).filter(Mailbox.id == mailbox_id, owned_mailbox_filter(user)).first()
     if not mb:
         raise HTTPException(status_code=404, detail="Mailbox not found")
 
@@ -3098,7 +3277,9 @@ def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db:
             if lid in seen_lids:
                 continue
             seen_lids.add(lid)
-            lbl = db.query(MailboxLabel).filter(MailboxLabel.id == lid).first()
+            lbl = db.query(MailboxLabel).filter(
+                MailboxLabel.id == lid, owned_user_id_filter(MailboxLabel.user_id, user)
+            ).first()
             if lbl:
                 if lid in preserved_orders and preserved_orders[lid] > 0:
                     target_sort = preserved_orders[lid]
@@ -3114,7 +3295,15 @@ def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db:
         db.commit()
 
     if payload.group_id is not None:
-        mb.group_id = payload.group_id if payload.group_id > 0 else None
+        if payload.group_id > 0:
+            grp = db.query(MailboxGroup).filter(
+                MailboxGroup.id == payload.group_id, owned_user_id_filter(MailboxGroup.user_id, user)
+            ).first()
+            if not grp:
+                raise HTTPException(status_code=404, detail="Group not found")
+            mb.group_id = grp.id
+        else:
+            mb.group_id = None
     if payload.role is not None:
         mb.role = payload.role
     if payload.name is not None:
@@ -3126,28 +3315,35 @@ def update_mailbox_metadata(mailbox_id: int, payload: MailboxMetadataUpdate, db:
 
 # ----------------- USER PREFERENCES & SETTINGS -----------------
 @app.get("/api/user/settings")
-def get_user_settings(db: Session = Depends(get_db)):
-    user = db.query(User).first()
-    eff_settings = dict(user.settings or {}) if user else {}
+def get_user_settings(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    eff_settings = dict(user.settings or {})
     eff_settings["agent_policy"] = normalize_agent_policy(eff_settings.get("agent_policy"))
+    adm_cap = get_admin_cap(user=user)
+    eff_pol = compute_effective_agent_policy(user)
     return {
-        "sidebar_grouping_mode": (user.sidebar_grouping_mode if user else None) or "tags",
+        "sidebar_grouping_mode": user.sidebar_grouping_mode or "tags",
         "supported_modes": [
             {"id": "tags", "name": "业务多标签矩阵", "desc": "一个邮箱可挂载多个标签，支持跨组归类与组内拖拽排序"},
             {"id": "domain_first", "name": "域名资产主干", "desc": "以主干域名为边界，管理资产归属与DNS配置"}
         ],
         "settings": eff_settings,
         "agent_policy": eff_settings["agent_policy"],
+        "effective_agent_policy": eff_pol,
+        "admin_cap": adm_cap,
     }
 
 @app.patch("/api/user/settings")
-def update_user_settings(payload: UserSettingsUpdate, db: Session = Depends(get_db)):
-    user = db.query(User).first()
+def update_user_settings(payload: UserSettingsUpdate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
     if payload.sidebar_grouping_mode:
         user.sidebar_grouping_mode = payload.sidebar_grouping_mode
     if payload.settings:
         current = dict(user.settings or {})
         incoming = dict(payload.settings)
+        # Never allow users to self-modify admin-enforced ceilings or internal bootstrap flags
+        incoming.pop("admin_cap", None)
+        incoming.pop("default_labels_initialized", None)
         if "agent_policy" in incoming:
             base_pol = normalize_agent_policy(current.get("agent_policy"))
             raw_pol = incoming["agent_policy"]
@@ -3160,7 +3356,12 @@ def update_user_settings(payload: UserSettingsUpdate, db: Session = Depends(get_
         user.settings = current
     db.commit()
     norm_pol = normalize_agent_policy((user.settings or {}).get("agent_policy"))
-    return {"status": "success", "sidebar_grouping_mode": user.sidebar_grouping_mode, "agent_policy": norm_pol}
+    return {
+        "status": "success",
+        "sidebar_grouping_mode": user.sidebar_grouping_mode,
+        "agent_policy": norm_pol,
+        "effective_agent_policy": compute_effective_agent_policy(user),
+    }
 
 # ----------------- MULTI-STRATEGY GROUPING PROJECTION -----------------
 ROLE_CONFIG = {
@@ -3175,15 +3376,27 @@ ROLE_CONFIG = {
 
 @app.get("/api/mailboxes/grouped")
 def get_grouped_mailboxes(
+    request: Request,
     mode: Optional[str] = Query(None, description="tags | domain_first | direct_group | role | status | flat"),
     db: Session = Depends(get_db)
 ):
-    sync_maildir_to_db(db)
-    user = db.query(User).first()
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
+    _sync_user_maildir(db, user)
     selected_mode = mode or user.sidebar_grouping_mode or "tags"
 
-    mailboxes = db.query(Mailbox).order_by(Mailbox.sort_order.asc(), Mailbox.id.asc()).all()
+    mailboxes = (
+        db.query(Mailbox)
+        .filter(owned_mailbox_filter(user))
+        .order_by(Mailbox.sort_order.asc(), Mailbox.id.asc())
+        .all()
+    )
     mb_by_id = {m.id: m for m in mailboxes}
+    accessible_ids = set(mb_by_id.keys())
+    user_label_ids = {
+        r[0]
+        for r in db.query(MailboxLabel.id).filter(owned_user_id_filter(MailboxLabel.user_id, user)).all()
+    }
 
     unread_map = {}
     for mb in mailboxes:
@@ -3196,9 +3409,14 @@ def get_grouped_mailboxes(
         unread_map[mb.id] = c
 
     def serialize_mb(mb: Mailbox):
-        lbls = [{"id": l.id, "name": l.name, "color": l.color, "icon": l.icon} for l in mb.labels]
+        lbls = [
+            {"id": l.id, "name": l.name, "color": l.color, "icon": l.icon}
+            for l in mb.labels
+            if l.id in user_label_ids
+        ]
         return {
             "id": mb.id,
+            "owner_id": mb.owner_id,
             "prefix": mb.prefix,
             "address": mb.address,
             "name": mb.name,
@@ -3211,6 +3429,8 @@ def get_grouped_mailboxes(
             "role": mb.role,
             "is_default": mb.is_default,
             "is_vip": mb.is_vip,
+            "is_temp": bool(getattr(mb, "is_temp", False)),
+            "expires_at": format_utc_iso(mb.expires_at) if getattr(mb, "expires_at", None) else None,
             "sort_order": mb.sort_order or 0,
             "is_external": bool(mb.is_external),
             "provider": mb.provider or "local",
@@ -3240,11 +3460,18 @@ def get_grouped_mailboxes(
             }
         ]
 
-        labels = db.query(MailboxLabel).order_by(MailboxLabel.sort_order.asc(), MailboxLabel.id.asc()).all()
+        labels = (
+            db.query(MailboxLabel)
+            .filter(owned_user_id_filter(MailboxLabel.user_id, user))
+            .order_by(MailboxLabel.sort_order.asc(), MailboxLabel.id.asc())
+            .all()
+        )
         all_mappings = (
             db.query(MailboxLabelMapping)
+            .filter(MailboxLabelMapping.label_id.in_(user_label_ids))
             .order_by(MailboxLabelMapping.sort_order.asc(), MailboxLabelMapping.id.asc())
             .all()
+            if user_label_ids else []
         )
         mbs_by_label: Dict[int, List[Mailbox]] = {}
         for mp in all_mappings:
@@ -3296,10 +3523,21 @@ def get_grouped_mailboxes(
         }
 
     elif selected_mode == "domain_first":
+        grants = get_user_temp_grants(db, user)
+        grant_dom_ids = {g["domain_id"] for g in grants}
+        cap = get_admin_cap(user=user)
+        mbs_by_dom: Dict[int, List[Mailbox]] = {}
+        for m in mailboxes:
+            mbs_by_dom.setdefault(m.domain_id, []).append(m)
         domains = db.query(Domain).order_by(Domain.id.asc()).all()
         result_groups = []
         for d in domains:
-            sorted_d_mbs = sorted(d.mailboxes, key=lambda item: (item.sort_order or 0, item.id))
+            is_ext_dom = bool(getattr(d, "is_external", False))
+            sorted_d_mbs = mbs_by_dom.get(d.id, [])
+            if is_ext_dom and not sorted_d_mbs:
+                continue
+            if not adm and not sorted_d_mbs and d.id not in grant_dom_ids:
+                continue
             d_mbs = [serialize_mb(m) for m in sorted_d_mbs]
             d_unread = sum(m["unread_count"] for m in d_mbs)
             result_groups.append({
@@ -3311,6 +3549,8 @@ def get_grouped_mailboxes(
                 "color": "#6366f1",
                 "icon": "Globe",
                 "is_verified": d.is_verified,
+                "is_external": is_ext_dom,
+                "can_create_temp": bool((not is_ext_dom) and (adm or (cap.get("allow_temp_provision", True) and d.id in grant_dom_ids))),
                 "total_mailboxes": len(d_mbs),
                 "unread_count": d_unread,
                 "mailboxes": d_mbs
@@ -3318,11 +3558,16 @@ def get_grouped_mailboxes(
         return {"mode": selected_mode, "mode_name": "域名资产分组", "groups": result_groups}
 
     elif selected_mode == "direct_group":
-        groups = db.query(MailboxGroup).order_by(MailboxGroup.sort_order.asc(), MailboxGroup.id.asc()).all()
+        groups = (
+            db.query(MailboxGroup)
+            .filter(owned_user_id_filter(MailboxGroup.user_id, user))
+            .order_by(MailboxGroup.sort_order.asc(), MailboxGroup.id.asc())
+            .all()
+        )
         result_groups = []
         assigned_mb_ids = set()
         for g in groups:
-            sorted_g_mbs = sorted(g.mailboxes, key=lambda item: (item.sort_order or 0, item.id))
+            sorted_g_mbs = sorted([m for m in g.mailboxes if m.id in accessible_ids], key=lambda item: (item.sort_order or 0, item.id))
             group_mbs = [serialize_mb(m) for m in sorted_g_mbs]
             assigned_mb_ids.update(m.id for m in sorted_g_mbs)
             group_unread = sum(m["unread_count"] for m in group_mbs)
@@ -3446,8 +3691,18 @@ def _escape_like(val: str) -> str:
 
 
 @app.get("/api/folders")
-def list_folders(db: Session = Depends(get_db)):
-    base_q = db.query(Mail).filter(Mail.is_deleted == False)
+def list_folders(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    mb_ids = get_user_accessible_mailbox_ids(db, user)
+    if not mb_ids:
+        return [
+            {"id": "inbox", "name": "收件箱", "icon": "Inbox", "count": 0},
+            {"id": "starred", "name": "星标邮件", "icon": "Star", "count": 0},
+            {"id": "sent", "name": "已发送", "icon": "Send", "count": 0},
+            {"id": "drafts", "name": "草稿箱", "icon": "FileText", "count": 0},
+            {"id": "trash", "name": "已删除", "icon": "Trash2", "count": 0},
+        ]
+    base_q = db.query(Mail).filter(Mail.is_deleted == False, Mail.mailbox_id.in_(mb_ids))
     return [
         {"id": "inbox", "name": "收件箱", "icon": "Inbox", "count": base_q.filter(Mail.folder == "inbox").count()},
         {"id": "starred", "name": "星标邮件", "icon": "Star", "count": base_q.filter(Mail.is_starred == True, Mail.folder != "trash").count()},
@@ -3457,8 +3712,9 @@ def list_folders(db: Session = Depends(get_db)):
     ]
 
 @app.get("/api/tags")
-def list_tags(db: Session = Depends(get_db)):
-    return db.query(Tag).all()
+def list_tags(request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    return db.query(Tag).filter(owned_user_id_filter(Tag.user_id, user)).all()
 
 # ----------------- MAILS QUERY & CRUD -----------------
 def apply_mail_scope_filters(
@@ -3471,23 +3727,47 @@ def apply_mail_scope_filters(
     group_id: Optional[int] = None,
     role: Optional[str] = None,
     tag: Optional[str] = None,
+    accessible_mailbox_ids: Optional[List[int]] = None,
+    user: Optional[User] = None,
 ):
     query = query.filter(Mail.is_deleted == False)
+    if accessible_mailbox_ids is not None:
+        if not accessible_mailbox_ids:
+            return query.filter(Mail.id == -1)
+        query = query.filter(Mail.mailbox_id.in_(accessible_mailbox_ids))
     if mailbox_id:
         query = query.filter(Mail.mailbox_id == mailbox_id)
     elif label_id is not None:
         if label_id == 0:
-            assigned_mbs = db.query(MailboxLabelMapping.mailbox_id).distinct()
+            if user is not None:
+                u_lbls = db.query(MailboxLabel.id).filter(owned_user_id_filter(MailboxLabel.user_id, user))
+                assigned_mbs = db.query(MailboxLabelMapping.mailbox_id).filter(MailboxLabelMapping.label_id.in_(u_lbls)).distinct()
+            else:
+                assigned_mbs = db.query(MailboxLabelMapping.mailbox_id).distinct()
             query = query.filter(Mail.mailbox_id.notin_(assigned_mbs))
         else:
+            if user is not None:
+                u_lbl = db.query(MailboxLabel.id).filter(
+                    MailboxLabel.id == label_id, owned_user_id_filter(MailboxLabel.user_id, user)
+                ).first()
+                if not u_lbl:
+                    return query.filter(Mail.id == -1)
             mb_ids = db.query(MailboxLabelMapping.mailbox_id).filter(MailboxLabelMapping.label_id == label_id)
             query = query.filter(Mail.mailbox_id.in_(mb_ids))
     elif smart_filter == "unread":
         query = query.filter(Mail.is_read == False, Mail.folder == "inbox")
     elif smart_filter == "vip":
         vip_mb_ids = db.query(Mailbox.id).filter(Mailbox.is_vip == True)
+        if accessible_mailbox_ids is not None:
+            vip_mb_ids = vip_mb_ids.filter(Mailbox.id.in_(accessible_mailbox_ids))
         query = query.filter(Mail.mailbox_id.in_(vip_mb_ids))
     elif group_id:
+        if user is not None:
+            u_grp = db.query(MailboxGroup.id).filter(
+                MailboxGroup.id == group_id, owned_user_id_filter(MailboxGroup.user_id, user)
+            ).first()
+            if not u_grp:
+                return query.filter(Mail.id == -1)
         query = query.join(Mailbox).filter(Mailbox.group_id == group_id)
     elif domain_id:
         query = query.join(Mailbox).filter(Mailbox.domain_id == domain_id)
@@ -3517,15 +3797,18 @@ def list_mails(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db)
 ):
+    user = require_current_user(request, db)
     is_csrf_safe_header = request.headers.get("x-requested-with", "").strip().lower() == "prismmail"
     effective_force_sync = bool(force_sync) and (
         getattr(request.state, "auth_type", "") != "session" or is_csrf_safe_header
     )
-    sync_maildir_to_db(db, force=effective_force_sync)
+    _sync_user_maildir(db, user, force=effective_force_sync)
+    accessible_ids = get_user_accessible_mailbox_ids(db, user)
     query = apply_mail_scope_filters(
         db.query(Mail), db,
         domain_id=domain_id, mailbox_id=mailbox_id, label_id=label_id,
-        smart_filter=smart_filter, group_id=group_id, role=role, tag=tag
+        smart_filter=smart_filter, group_id=group_id, role=role, tag=tag,
+        accessible_mailbox_ids=accessible_ids, user=user,
     )
 
     if folder == "starred":
@@ -3575,6 +3858,7 @@ def list_mails(
 
 @app.get("/api/mails/counts")
 def get_mail_counts(
+    request: Request,
     domain_id: Optional[int] = None,
     mailbox_id: Optional[int] = None,
     label_id: Optional[int] = None,
@@ -3584,10 +3868,13 @@ def get_mail_counts(
     tag: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
+    user = require_current_user(request, db)
+    accessible_ids = get_user_accessible_mailbox_ids(db, user)
     q = apply_mail_scope_filters(
         db.query(Mail), db,
         domain_id=domain_id, mailbox_id=mailbox_id, label_id=label_id,
-        smart_filter=smart_filter, group_id=group_id, role=role, tag=tag
+        smart_filter=smart_filter, group_id=group_id, role=role, tag=tag,
+        accessible_mailbox_ids=accessible_ids, user=user,
     )
     return {
         "inbox": q.filter(Mail.folder == "inbox").count(),
@@ -3605,8 +3892,10 @@ def get_mail_detail(
     mark_read: bool = Query(True, description="Whether to mark the email as read upon fetching"),
     db: Session = Depends(get_db)
 ):
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
 
     is_csrf_safe_header = request.headers.get("x-requested-with", "").strip().lower() == "prismmail"
@@ -3790,8 +4079,10 @@ def list_or_inspect_mail_attachments(
     db: Session = Depends(get_db)
 ):
     """List attachments for a mail with download URLs, SHA256, optional base64, and optional text/PDF extraction."""
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
     _check_agent_policy(request, target_address=m.mailbox.address if m.mailbox else "")
 
@@ -3852,8 +4143,10 @@ def download_mail_attachment(
     db: Session = Depends(get_db)
 ):
     """Stream or download the raw binary attachment by 0-based index (works for Web session & Agent Bearer API Key)."""
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
     _check_agent_policy(request, target_address=m.mailbox.address if m.mailbox else "")
 
@@ -4072,8 +4365,11 @@ def deliver_and_record_outbound_mail(
     return new_mail
 
 @app.post("/api/mails")
-def send_mail(payload: MailSend, db: Session = Depends(get_db)):
-    mailbox = db.query(Mailbox).filter(Mailbox.id == payload.mailbox_id).first()
+def send_mail(payload: MailSend, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    if not is_user_admin(user) and not get_admin_cap(user=user).get("can_send", True):
+        raise HTTPException(status_code=403, detail="管理员未开启您的发信权限")
+    mailbox = db.query(Mailbox).filter(Mailbox.id == payload.mailbox_id, owned_mailbox_filter(user)).first()
     if not mailbox:
         raise HTTPException(status_code=404, detail="Mailbox not found")
 
@@ -4096,9 +4392,11 @@ class MailUpdate(BaseModel):
     tags: Optional[List[str]] = None
 
 @app.patch("/api/mails/{mail_id}")
-def update_mail(mail_id: int, payload: MailUpdate, db: Session = Depends(get_db)):
+def update_mail(mail_id: int, payload: MailUpdate, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
 
     if payload.is_read is not None:
@@ -4116,9 +4414,11 @@ def update_mail(mail_id: int, payload: MailUpdate, db: Session = Depends(get_db)
     return {"status": "success"}
 
 @app.delete("/api/mails/{mail_id}")
-def delete_mail(mail_id: int, permanent: bool = False, db: Session = Depends(get_db)):
+def delete_mail(mail_id: int, request: Request, permanent: bool = False, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
 
     if permanent or m.folder == "trash":
@@ -4154,11 +4454,12 @@ class MailBulkScopePayload(BaseModel):
 _VALID_BULK_FOLDERS = ("inbox", "sent", "drafts", "trash", "starred", "archive", "junk")
 
 
-def _build_scoped_mail_query(db: Session, payload: MailBulkScopePayload):
+def _build_scoped_mail_query(db: Session, payload: MailBulkScopePayload, user: User):
     folder = (payload.folder or "inbox").strip().lower()
     if folder not in _VALID_BULK_FOLDERS:
         raise HTTPException(status_code=400, detail="无效的文件夹名称")
 
+    accessible_ids = get_user_accessible_mailbox_ids(db, user)
     query = apply_mail_scope_filters(
         db.query(Mail),
         db,
@@ -4169,6 +4470,8 @@ def _build_scoped_mail_query(db: Session, payload: MailBulkScopePayload):
         group_id=payload.group_id,
         role=payload.role,
         tag=payload.tag,
+        accessible_mailbox_ids=accessible_ids,
+        user=user,
     )
     if folder == "starred":
         query = query.filter(Mail.is_starred == True, Mail.folder != "trash")
@@ -4194,8 +4497,9 @@ def _build_scoped_mail_query(db: Session, payload: MailBulkScopePayload):
 
 
 @app.post("/api/mails/bulk-read")
-def bulk_mark_mails_read(payload: MailBulkScopePayload, db: Session = Depends(get_db)):
-    query, _ = _build_scoped_mail_query(db, payload)
+def bulk_mark_mails_read(payload: MailBulkScopePayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    query, _ = _build_scoped_mail_query(db, payload, user)
     unread_ids = [row[0] for row in query.filter(Mail.is_read == False).with_entities(Mail.id).all()]
     if not unread_ids:
         return {"status": "success", "updated_count": 0}
@@ -4212,8 +4516,9 @@ def bulk_mark_mails_read(payload: MailBulkScopePayload, db: Session = Depends(ge
 
 
 @app.post("/api/mails/bulk-delete")
-def bulk_delete_mails(payload: MailBulkScopePayload, db: Session = Depends(get_db)):
-    query, folder = _build_scoped_mail_query(db, payload)
+def bulk_delete_mails(payload: MailBulkScopePayload, request: Request, db: Session = Depends(get_db)):
+    user = require_current_user(request, db)
+    query, folder = _build_scoped_mail_query(db, payload, user)
     is_permanent = bool(payload.permanent or folder == "trash")
 
     if is_permanent:
@@ -4437,6 +4742,24 @@ def _is_csrf_safe_get_mutation(request: Request) -> bool:
     return request.headers.get("x-requested-with", "").strip().lower() == "prismmail"
 
 
+def _effective_agent_allowed_addrs(db: Session, user: User, pol: Optional[dict]) -> Optional[List[str]]:
+    """Intersect user's owned mailbox addresses with `pol['allowed_addresses']` (None only for unrestricted admin)."""
+    pol_allowed = [a.strip().lower() for a in (pol.get("allowed_addresses") or []) if a.strip()] if pol else []
+    if is_user_admin(user):
+        if pol_allowed:
+            return pol_allowed
+        return None
+    owned = [
+        r[0].strip().lower()
+        for r in db.query(Mailbox.address).filter(Mailbox.owner_id == user.id).all()
+        if r[0]
+    ]
+    if pol_allowed:
+        pol_set = set(pol_allowed)
+        return [a for a in owned if a in pol_set]
+    return owned
+
+
 @app.get("/api/agent/mails", tags=["Agent Harness API"])
 def agent_list_mails(
     request: Request,
@@ -4457,33 +4780,41 @@ def agent_list_mails(
     db: Session = Depends(get_db)
 ):
     """Query emails for AI Agents (Hermes) with clean plain text and extracted codes/links."""
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
     pol = _check_agent_policy(
         request,
         target_address=address if address else None,
         is_triage=mark_read and _is_csrf_safe_get_mutation(request),
     )
     allow_get_mutation = _is_csrf_safe_get_mutation(request)
-    # Use targeted Maildir scan when scoped; fall back to throttled global scan only on unfiltered queries.
-    allowed_addrs = pol.get("allowed_addresses") if pol else None
-    has_local_target = bool(mailbox_id or address or domain or allowed_addrs)
-    sync_maildir_to_db(
-        db,
-        force=has_local_target,
-        sync_external=False,
-        target_mailbox_id=mailbox_id,
-        target_address=address,
-        target_domain=domain,
-        allowed_addresses=allowed_addrs,
-    )
-    if not pol or pol.get("allow_sync", True):
-        sync_target_external_mailboxes_for_agent(
+    eff_allowed = _effective_agent_allowed_addrs(db, user, pol)
+    pre_sync_ids = get_user_accessible_mailbox_ids(db, user) if mailbox_id else None
+    if eff_allowed is None or len(eff_allowed) > 0:
+        has_local_target = bool(mailbox_id or address or domain or eff_allowed)
+        sync_maildir_to_db(
             db,
-            mailbox_id=mailbox_id,
-            address=address,
-            domain=domain,
-            allowed_addresses=allowed_addrs,
+            force=has_local_target,
+            sync_external=False,
+            target_mailbox_id=mailbox_id if (not mailbox_id or mailbox_id in (pre_sync_ids or [])) else None,
+            target_address=address,
+            target_domain=domain,
+            allowed_addresses=eff_allowed,
         )
-    q = db.query(Mail).filter(Mail.is_deleted == False)
+        if not pol or pol.get("allow_sync", True):
+            sync_target_external_mailboxes_for_agent(
+                db,
+                mailbox_id=mailbox_id if (not mailbox_id or mailbox_id in (pre_sync_ids or [])) else None,
+                address=address,
+                domain=domain,
+                allowed_addresses=eff_allowed,
+                owner_user_id=user.id,
+                owner_is_admin=adm,
+            )
+    accessible_ids = get_user_accessible_mailbox_ids(db, user)
+    if not accessible_ids:
+        return {"total": 0, "count": 0, "items": []}
+    q = db.query(Mail).filter(Mail.is_deleted == False, Mail.mailbox_id.in_(accessible_ids))
 
     if folder == "starred":
         q = q.filter(Mail.is_starred == True, Mail.folder != "trash")
@@ -4553,28 +4884,36 @@ def agent_get_latest_mail_or_code(
     db: Session = Depends(get_db)
 ):
     """Fetch the single newest matching email, or newest recent OTP/magic-link candidate for /api/agent/code."""
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
     pol = _check_agent_policy(
         request,
         target_address=address if address else None,
         is_triage=mark_read and _is_csrf_safe_get_mutation(request),
     )
     allow_get_mutation = _is_csrf_safe_get_mutation(request)
-    allowed_addrs = pol.get("allowed_addresses") if pol else None
-    has_local_target = bool(address or allowed_addrs)
-    sync_maildir_to_db(
-        db,
-        force=has_local_target,
-        sync_external=False,
-        target_address=address,
-        allowed_addresses=allowed_addrs,
-    )
-    if not pol or pol.get("allow_sync", True):
-        sync_target_external_mailboxes_for_agent(
+    eff_allowed = _effective_agent_allowed_addrs(db, user, pol)
+    if eff_allowed is None or len(eff_allowed) > 0:
+        has_local_target = bool(address or eff_allowed)
+        sync_maildir_to_db(
             db,
-            address=address,
-            allowed_addresses=allowed_addrs,
+            force=has_local_target,
+            sync_external=False,
+            target_address=address,
+            allowed_addresses=eff_allowed,
         )
-    q = db.query(Mail).filter(Mail.is_deleted == False, Mail.folder == "inbox")
+        if not pol or pol.get("allow_sync", True):
+            sync_target_external_mailboxes_for_agent(
+                db,
+                address=address,
+                allowed_addresses=eff_allowed,
+                owner_user_id=user.id,
+                owner_is_admin=adm,
+            )
+    accessible_ids = get_user_accessible_mailbox_ids(db, user)
+    if not accessible_ids:
+        return {"found": False, "mail": None, "verification_code": None, "verification_codes": [], "links": []}
+    q = db.query(Mail).filter(Mail.is_deleted == False, Mail.folder == "inbox", Mail.mailbox_id.in_(accessible_ids))
 
     if address:
         addr = address.strip().lower()
@@ -4642,11 +4981,13 @@ def agent_get_mail_detail(
     db: Session = Depends(get_db)
 ):
     """Read full email content and extracted metadata for an external AI Agent."""
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m and is_user_admin(user):
         sync_maildir_to_db(db, force=False, sync_external=False)
         m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
     _check_agent_policy(
         request, target_address=m.mailbox.address if m.mailbox else "",
@@ -4678,8 +5019,10 @@ def agent_read_or_write_mail_summary(
     Endpoint for external AI Agents to read a mail's full clean content for summarization,
     or persist a generated summary/category/tags back onto the mail record.
     """
+    user = require_current_user(request, db)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     m = db.query(Mail).filter(Mail.id == mail_id, Mail.is_deleted == False).first()
-    if not m:
+    if not m or m.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Mail not found")
     # Even an empty JSON object may update existing ai_summary.updated_at.
     _check_agent_policy(
@@ -4748,10 +5091,14 @@ class AgentSendMailPayload(BaseModel):
 @app.post("/api/agent/send", tags=["Agent Harness API"])
 def agent_send_mail(payload: AgentSendMailPayload, request: Request, db: Session = Depends(get_db)):
     """Send an email directly from an Agent harness using `from_address` or `mailbox_id`."""
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
+    if not adm and not get_admin_cap(user=user).get("can_send", True):
+        raise HTTPException(status_code=403, detail="管理员未开启您的发信权限")
     pol = _check_agent_policy(request, is_send=True)
     mailbox = None
     if payload.mailbox_id:
-        mailbox = db.query(Mailbox).filter(Mailbox.id == payload.mailbox_id).first()
+        mailbox = db.query(Mailbox).filter(Mailbox.id == payload.mailbox_id, owned_mailbox_filter(user)).first()
     elif payload.from_address:
         addr = payload.from_address.strip().lower()
         if "@" not in addr:
@@ -4765,30 +5112,34 @@ def agent_send_mail(payload: AgentSendMailPayload, request: Request, db: Session
             dom_name = validate_domain_name(raw_dom)
             addr = f"{pfx}@{dom_name}"
         _check_agent_policy(request, target_address=addr, is_send=True)
-        mailbox = db.query(Mailbox).filter(Mailbox.address == addr).first()
-        if not mailbox and payload.auto_create_mailbox:
-            _check_agent_policy(request, target_address=addr, is_send=True, is_provision=True)
-            dom = db.query(Domain).filter(Domain.name == dom_name).first()
-            if dom and not getattr(dom, "is_external", False):
-                mailbox = Mailbox(
-                    domain_id=dom.id,
-                    prefix=pfx,
-                    address=addr,
-                    name=pfx,
-                    role="bot"
-                )
-                db.add(mailbox)
-                db.flush()
-                try:
-                    provision_system_mailbox(dom.name, pfx, strict=True)
-                except SystemProvisioningError as exc:
-                    db.rollback()
-                    deprovision_system_mailbox(dom.name, pfx, strict=False)
-                    raise HTTPException(status_code=500, detail=f"自动开通发件邮箱失败: {exc}")
-                db.commit()
-                db.refresh(mailbox)
+        mailbox = db.query(Mailbox).filter(Mailbox.address == addr, owned_mailbox_filter(user)).first()
+        if not mailbox and payload.auto_create_mailbox and adm:
+            # Do not collide with another user's existing mailbox
+            other_mb = db.query(Mailbox.id).filter(Mailbox.address == addr).first()
+            if not other_mb:
+                _check_agent_policy(request, target_address=addr, is_send=True, is_provision=True)
+                dom = db.query(Domain).filter(Domain.name == dom_name).first()
+                if dom and not getattr(dom, "is_external", False):
+                    mailbox = Mailbox(
+                        domain_id=dom.id,
+                        owner_id=user.id,
+                        prefix=pfx,
+                        address=addr,
+                        name=pfx,
+                        role="bot"
+                    )
+                    db.add(mailbox)
+                    db.flush()
+                    try:
+                        provision_system_mailbox(dom.name, pfx, strict=True)
+                    except SystemProvisioningError as exc:
+                        db.rollback()
+                        deprovision_system_mailbox(dom.name, pfx, strict=False)
+                        raise HTTPException(status_code=500, detail=f"自动开通发件邮箱失败: {exc}")
+                    db.commit()
+                    db.refresh(mailbox)
     else:
-        mb_q = db.query(Mailbox)
+        mb_q = db.query(Mailbox).filter(owned_mailbox_filter(user))
         if pol and pol.get("allowed_addresses"):
             mb_q = mb_q.filter(Mailbox.address.in_(pol["allowed_addresses"]))
         mailbox = mb_q.filter(Mailbox.is_default == True).first() or mb_q.first()
@@ -4828,9 +5179,13 @@ class AgentReplyMailPayload(BaseModel):
 @app.post("/api/agent/reply", tags=["Agent Harness API"])
 def agent_reply_mail(payload: AgentReplyMailPayload, request: Request, db: Session = Depends(get_db)):
     """Reply to an existing email by mail_id from an external AI Agent."""
+    user = require_current_user(request, db)
+    if not is_user_admin(user) and not get_admin_cap(user=user).get("can_send", True):
+        raise HTTPException(status_code=403, detail="管理员未开启您的发信权限")
     _check_agent_policy(request, is_send=True)
+    accessible_ids = set(get_user_accessible_mailbox_ids(db, user))
     orig = db.query(Mail).filter(Mail.id == payload.mail_id, Mail.is_deleted == False).first()
-    if not orig:
+    if not orig or orig.mailbox_id not in accessible_ids:
         raise HTTPException(status_code=404, detail="Original mail not found")
 
     mailbox = orig.mailbox or db.query(Mailbox).filter(Mailbox.id == orig.mailbox_id).first()
@@ -4864,25 +5219,32 @@ def agent_reply_mail(payload: AgentReplyMailPayload, request: Request, db: Sessi
 
 @app.get("/api/agent/mailboxes", tags=["Agent Harness API"])
 def agent_list_mailboxes(request: Request, db: Session = Depends(get_db)):
-    """List all mailboxes, ownable local domains, sync status, and unread counts for AI Agents."""
+    """List accessible mailboxes, ownable/granted local domains, sync status, and unread counts for AI Agents."""
+    user = require_current_user(request, db)
+    adm = is_user_admin(user)
     pol = _check_agent_policy(request)
-    allowed_addrs = pol.get("allowed_addresses") if pol else None
-    sync_maildir_to_db(
-        db,
-        force=False,
-        sync_external=False,
-        allowed_addresses=allowed_addrs,
-    )
-    dom_rows = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
-    if allowed_addrs:
-        allowed_doms = {a.split("@", 1)[1] for a in allowed_addrs if "@" in a}
-        local_domains = [d.name for d in dom_rows if d.name.lower() in allowed_doms]
+    eff_allowed = _effective_agent_allowed_addrs(db, user, pol)
+    if eff_allowed is None or len(eff_allowed) > 0:
+        sync_maildir_to_db(
+            db,
+            force=False,
+            sync_external=False,
+            allowed_addresses=eff_allowed,
+        )
+    grants = get_user_temp_grants(db, user)
+    if adm:
+        dom_rows = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
+        if pol and pol.get("allowed_addresses"):
+            allowed_doms = {a.split("@", 1)[1] for a in pol["allowed_addresses"] if "@" in a}
+            local_domains = [d.name for d in dom_rows if d.name.lower() in allowed_doms]
+        else:
+            local_domains = [d.name for d in dom_rows]
     else:
-        local_domains = [d.name for d in dom_rows]
+        local_domains = [g["domain_name"] for g in grants]
 
-    q = db.query(Mailbox)
-    if allowed_addrs:
-        q = q.filter(Mailbox.address.in_(allowed_addrs))
+    q = db.query(Mailbox).filter(owned_mailbox_filter(user))
+    if pol and pol.get("allowed_addresses"):
+        q = q.filter(Mailbox.address.in_(pol["allowed_addresses"]))
     mbs = q.all()
     items = []
     for m in mbs:
@@ -4900,6 +5262,8 @@ def agent_list_mailboxes(request: Request, db: Session = Depends(get_db)):
             "name": m.name,
             "role": m.role,
             "is_vip": m.is_vip,
+            "is_temp": bool(getattr(m, "is_temp", False)),
+            "expires_at": format_utc_iso(m.expires_at) if getattr(m, "expires_at", None) else None,
             "is_external": bool(m.is_external),
             "provider": m.provider or "local",
             "sync_status": m.sync_status or "ok",
@@ -4907,19 +5271,57 @@ def agent_list_mailboxes(request: Request, db: Session = Depends(get_db)):
             "unread_count": unread,
             "created_at": format_utc_iso(m.created_at)
         })
-    return {"local_domains": local_domains, "total": len(items), "items": items}
+    return {"local_domains": local_domains, "temp_grants": grants if not adm else [], "total": len(items), "items": items}
 
 class AgentMailboxCreatePayload(BaseModel):
     address: Optional[str] = Field(None, description="完整邮箱地址，如 bot1@example.com")
     prefix: Optional[str] = Field(None, description="邮箱前缀，如 bot1")
     domain: Optional[str] = Field(None, description="所属域名，默认使用主域名")
     name: Optional[str] = Field(None, description="备注名称")
-    role: Optional[str] = Field("bot", description="角色类型：bot | personal | admin | alert | billing")
+    role: Optional[str] = Field("bot", description="角色类型：bot | personal | admin | alert | billing | disposable")
+    ttl_hours: Optional[int] = Field(None, ge=1, le=8760, description="临时邮箱有效期（小时）")
 
 @app.post("/api/agent/mailboxes", tags=["Agent Harness API"])
 def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, db: Session = Depends(get_db)):
-    """One-call mailbox provisioning for AI Agents (creates DB record + Maildir + Postfix + Dovecot)."""
-    _check_agent_policy(request, is_provision=True)
+    """One-call mailbox provisioning for AI Agents (non-admins are strictly restricted to TTL temp mailboxes)."""
+    user = require_current_user(request, db)
+    pol = _check_agent_policy(request, is_provision=True)
+    if not is_user_admin(user):
+        req_pfx = None
+        req_dom = (payload.domain or "").strip().lower() or None
+        if payload.address and "@" in payload.address:
+            req_pfx, req_dom = payload.address.strip().lower().split("@", 1)
+        elif payload.prefix or payload.address:
+            req_pfx = (payload.prefix or payload.address or "").strip().lower() or None
+        try:
+            mb = create_temp_mailbox_for_user(
+                db,
+                user=user,
+                domain_name=req_dom,
+                requested_prefix=req_pfx,
+                name=payload.name,
+                ttl_hours=payload.ttl_hours,
+                allowed_addresses=(pol.get("allowed_addresses") if pol else None),
+                provision_fn=provision_system_mailbox,
+                deprovision_fn=deprovision_system_mailbox,
+                validate_prefix_fn=validate_mailbox_prefix,
+                validate_domain_fn=validate_domain_name,
+                provision_error_cls=SystemProvisioningError,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _map_temp_error(exc) from exc
+        return {
+            "status": "created",
+            "id": mb.id,
+            "address": mb.address,
+            "name": mb.name,
+            "role": mb.role,
+            "is_temp": True,
+            "expires_at": format_utc_iso(mb.expires_at) if mb.expires_at else None,
+        }
+
     if payload.address and "@" in payload.address:
         raw_pfx, raw_dom = payload.address.strip().lower().split("@", 1)
         pfx = validate_mailbox_prefix(raw_pfx)
@@ -4949,6 +5351,8 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
     _check_agent_policy(request, target_address=full_address, is_provision=True)
     existing = db.query(Mailbox).filter(Mailbox.address == full_address).first()
     if existing:
+        if existing.owner_id is not None and existing.owner_id != user.id:
+            raise HTTPException(status_code=409, detail="该邮箱地址已归属其他成员")
         if not existing.is_external:
             try:
                 provision_system_mailbox(domain.name, pfx, strict=True)
@@ -4964,6 +5368,7 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
 
     mb = Mailbox(
         domain_id=domain.id,
+        owner_id=user.id,
         prefix=pfx,
         address=full_address,
         name=payload.name or pfx,
@@ -4975,7 +5380,7 @@ def agent_create_mailbox(payload: AgentMailboxCreatePayload, request: Request, d
 
     lbl_ai = (
         db.query(MailboxLabel)
-        .filter(MailboxLabel.name.in_(["自动化", "AI Agent 自动化"]))
+        .filter(owned_user_id_filter(MailboxLabel.user_id, user), MailboxLabel.name.in_(["自动化", "AI Agent 自动化"]))
         .order_by(MailboxLabel.id.asc())
         .first()
     )
@@ -5016,8 +5421,9 @@ class AgentTriagePayload(BaseModel):
 def agent_triage_mails(payload: AgentTriagePayload, request: Request, db: Session = Depends(get_db)):
     """Batch non-destructive mail triage (read/star/inbox/archive/trash/tags/summary; never permanent delete)."""
     t0 = time.perf_counter()
+    user = require_current_user(request, db)
     pol = _check_agent_policy(request, is_triage=True)
-    uid = getattr(request.state, "api_key_user_id", None)
+    uid = user.id
     try:
         res = execute_triage_mails(
             db,
@@ -5029,6 +5435,8 @@ def agent_triage_mails(payload: AgentTriagePayload, request: Request, db: Sessio
             tags=payload.tags,
             summary=payload.summary,
             category=payload.category,
+            owner_user_id=user.id,
+            owner_is_admin=is_user_admin(user),
         )
         write_agent_audit_log(
             action="rest_triage_mails",
@@ -5069,8 +5477,9 @@ class AgentDraftCreatePayload(BaseModel):
 def agent_create_draft(payload: AgentDraftCreatePayload, request: Request, db: Session = Depends(get_db)):
     """Persist a draft email in `folder='drafts'` for human review & sending in Web UI (zero SMTP egress)."""
     t0 = time.perf_counter()
+    user = require_current_user(request, db)
     pol = _check_agent_policy(request, target_address=payload.from_address, is_triage=True)
-    uid = getattr(request.state, "api_key_user_id", None)
+    uid = user.id
     try:
         res = execute_create_draft(
             db,
@@ -5080,6 +5489,8 @@ def agent_create_draft(payload: AgentDraftCreatePayload, request: Request, db: S
             text=payload.text,
             from_address=payload.from_address,
             reply_to_mail_id=payload.reply_to_mail_id,
+            owner_user_id=user.id,
+            owner_is_admin=is_user_admin(user),
         )
         write_agent_audit_log(
             action="rest_create_draft",
@@ -5109,10 +5520,23 @@ def agent_create_draft(payload: AgentDraftCreatePayload, request: Request, db: S
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+register_multi_user_routes(
+    app,
+    get_db_dep=get_db,
+    provision_fn=provision_system_mailbox,
+    deprovision_fn=deprovision_system_mailbox,
+    cleanup_cache_fn=_cleanup_mail_cache_files,
+    validate_prefix_fn=validate_mailbox_prefix,
+    validate_domain_fn=validate_domain_name,
+    format_utc_iso_fn=format_utc_iso,
+    escape_like_fn=_escape_like,
+    provision_error_cls=SystemProvisioningError,
+)
+
 # ----------------- SERVE FRONTEND WORKSPACES (V2 / APPLE / EDITORIAL) -----------------
 @app.get("/", include_in_schema=False)
-def redirect_root_to_active_edition():
-    edition, _ = get_active_ui_prefs()
+def redirect_root_to_active_edition(request: Request):
+    edition, _ = get_active_ui_prefs(user_id=get_current_user_id(request))
     return RedirectResponse(url=f"/{edition}/", status_code=302)
 
 

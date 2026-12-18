@@ -16,21 +16,46 @@ from urllib.parse import quote, unquote, urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import func, or_
 from starlette.concurrency import run_in_threadpool
 
-from database import DATA_DIR, SessionLocal, User
+from account_portal_html import ACCOUNT_HTML
+from database import (
+    DATA_DIR,
+    Domain,
+    Mailbox,
+    MailboxLabel,
+    SessionLocal,
+    User,
+    UserDomainGrant,
+    hash_api_key,
+)
 from login_themes import render_login_for_edition
 from wordmark_assets import FAVICONS_BY_EDITION
 
 COOKIE_NAME = "prism_session"
 MCP_PATH_PREFIX = "/mcp"
 MCP_CURRENT_USER_ID: ContextVar[Optional[int]] = ContextVar("prism_mcp_current_user_id", default=None)
+VALID_PREFIX_MODES = ("random_only", "namespaced_custom")
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,48}$")
 DEFAULT_AGENT_POLICY: dict[str, Any] = {
     "allow_send": False,
     "allow_provision": False,
     "allow_triage": True,
     "allow_sync": True,
     "allowed_addresses": [],
+}
+DEFAULT_ADMIN_CAP: dict[str, Any] = {
+    "can_send": True,
+    "can_add_external": True,
+    "allow_temp_provision": True,
+    "allow_agent_send": False,
+    "allow_agent_sync": True,
+    "allow_agent_triage": True,
+    "temp_quota": 20,
+    "temp_rate_per_hour": 10,
+    "default_temp_ttl_hours": 168,
+    "max_temp_ttl_hours": 720,
 }
 PBKDF2_ITERATIONS = 260_000
 VALID_EDITIONS = ("v2", "apple", "editorial")
@@ -73,10 +98,54 @@ PUBLIC_EXACT_PATHS = {
 }
 
 
-def get_active_ui_prefs() -> Tuple[str, dict]:
-    """Read active ui_edition ('v2' | 'apple' | 'editorial') and color_mode ('light' | 'dark' | 'system') from DB."""
+def get_primary_admin(db) -> Optional[User]:
+    """Return the first active admin user (falling back to the earliest user row)."""
+    admin = (
+        db.query(User)
+        .filter(func.lower(User.role) == "admin", or_(User.is_active == True, User.is_active.is_(None)))
+        .order_by(User.id.asc())
+        .first()
+    )
+    if admin:
+        return admin
+    return (
+        db.query(User)
+        .filter(func.lower(User.role) == "admin")
+        .order_by(User.id.asc())
+        .first()
+        or db.query(User).order_by(User.id.asc()).first()
+    )
+
+
+def is_user_admin(user: Optional[User]) -> bool:
+    if not user:
+        return False
+    return (user.role or "").strip().lower() == "admin"
+
+
+def is_user_active(user: Optional[User]) -> bool:
+    if not user:
+        return False
+    val = getattr(user, "is_active", True)
+    return True if val is None else bool(val)
+
+
+def normalize_namespace(raw: Optional[str], fallback_username: str = "u") -> str:
+    """Normalize a username or custom namespace into a DNS/local-part safe prefix segment."""
+    src = (raw or "").strip().lower() or (fallback_username or "u").strip().lower()
+    cleaned = re.sub(r"[^a-z0-9]+", "-", src).strip("-")
+    if not cleaned:
+        cleaned = "u"
+    return cleaned[:20]
+
+
+def get_active_ui_prefs(user_id: Optional[int] = None) -> Tuple[str, dict]:
+    """Read active ui_edition ('v2' | 'apple' | 'editorial') and color_mode for a user (or primary admin)."""
     with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
+        if user_id is not None:
+            user = db.query(User).filter(User.id == int(user_id)).first()
+        else:
+            user = get_primary_admin(db)
         if not user:
             return "v2", dict(DEFAULT_VARIANTS)
         raw = user.settings or {}
@@ -101,10 +170,14 @@ def update_active_ui_prefs(
     color_mode: Optional[str] = None,
     variant_edition: Optional[str] = None,
     variant: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Tuple[str, dict]:
-    """Persist active ui_edition and color_mode ('light' | 'dark' | 'system') into User.settings_json."""
+    """Persist active ui_edition and color_mode into the target user's settings_json."""
     with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
+        if user_id is not None:
+            user = db.query(User).filter(User.id == int(user_id)).first()
+        else:
+            user = get_primary_admin(db)
         if not user:
             return "v2", dict(DEFAULT_VARIANTS)
         cfg = dict(user.settings or {})
@@ -396,14 +469,16 @@ def verify_session_token(token: Optional[str], user: User) -> bool:
 
 
 def ensure_user_auth_ready() -> None:
-    """Ensure primary admin user has password_hash, session_secret, and api_key initialized."""
+    """Ensure primary admin user has password_hash, session_secret, api_key, and api_key_hash initialized."""
     with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
+        user = get_primary_admin(db)
         if not user:
             user = User(
                 username="admin",
                 display_name="个人管理员",
                 email=os.environ.get("PRISM_ADMIN_EMAIL", "admin@example.com"),
+                role="admin",
+                is_active=True,
             )
             db.add(user)
             db.commit()
@@ -413,11 +488,21 @@ def ensure_user_auth_ready() -> None:
         if not user.username:
             user.username = "admin"
             changed = True
+        if not user.role:
+            user.role = "admin"
+            changed = True
+        if getattr(user, "is_active", None) is None:
+            user.is_active = True
+            changed = True
         if not user.session_secret:
             user.session_secret = secrets.token_hex(32)
             changed = True
         if not user.api_key:
             user.api_key = generate_api_key()
+            changed = True
+        expected_hash = hash_api_key(user.api_key)
+        if expected_hash and getattr(user, "api_key_hash", "") != expected_hash:
+            user.api_key_hash = expected_hash
             changed = True
         if not user.password_hash:
             init_pw = os.environ.get("PRISM_INIT_PASSWORD") or f"Prism#{secrets.token_urlsafe(9)}"
@@ -651,16 +736,105 @@ def _extract_strict_bearer_token(request: Request) -> str:
     return ""
 
 
+def _extract_session_uid(token: Optional[str]) -> Optional[int]:
+    if not token or "." not in token:
+        return None
+    b64, sig = token.split(".", 1)
+    if not b64 or len(b64) > 4096 or len(sig) != 64:
+        return None
+    try:
+        pad = "=" * (-len(b64) % 4)
+        data = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+        uid = int(data.get("uid", -1))
+        return uid if uid > 0 else None
+    except Exception:
+        return None
+
+
+def _lookup_user_by_api_key(db, token: str) -> Optional[User]:
+    clean = (token or "").strip()
+    if not clean or len(clean) > 512:
+        return None
+    digest = hash_api_key(clean)
+    if not digest:
+        return None
+    candidates = db.query(User).filter(User.api_key_hash == digest).all()
+    for u in candidates:
+        if u.api_key and u.password_hash and is_user_active(u) and hmac.compare_digest(clean, u.api_key):
+            return u
+    # Fallback for rows whose api_key was mutated via raw SQL without refreshing api_key_hash
+    legacy = (
+        db.query(User)
+        .filter(User.api_key != "", or_(User.api_key_hash == "", User.api_key_hash.is_(None)))
+        .all()
+    )
+    for u in legacy:
+        if u.api_key and u.password_hash and is_user_active(u) and hmac.compare_digest(clean, u.api_key):
+            u.api_key_hash = digest
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+            return u
+    return None
+
+
 def _authenticate_mcp_bearer(token: str) -> Optional[int]:
     if not token:
         return None
     with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
-        if not user or not user.password_hash or not user.api_key:
+        user = _lookup_user_by_api_key(db, token)
+        if not user:
             return None
-        if hmac.compare_digest(token, user.api_key):
-            return int(user.id)
+        return int(user.id)
+
+
+def get_current_user_id(request: Optional[Request]) -> Optional[int]:
+    if request is None:
         return None
+    uid = getattr(request.state, "user_id", None)
+    if uid is not None:
+        return int(uid)
+    uid = getattr(request.state, "api_key_user_id", None)
+    if uid is not None:
+        return int(uid)
+    return None
+
+
+def require_current_user(request: Request, db) -> User:
+    uid = get_current_user_id(request)
+    if uid is None:
+        raise HTTPException(status_code=401, detail="未登录或鉴权凭证无效")
+    user = db.query(User).filter(User.id == uid).first()
+    if not user or not is_user_active(user):
+        raise HTTPException(status_code=401, detail="账号不存在或已被禁用")
+    return user
+
+
+def require_admin_user(request: Request, db, *, session_only: bool = True) -> User:
+    user = require_current_user(request, db)
+    if not is_user_admin(user):
+        raise HTTPException(status_code=403, detail="仅管理员可执行此操作")
+    if session_only and getattr(request.state, "auth_type", "") == "api_key":
+        raise HTTPException(status_code=403, detail="API Key 无法访问管理员接口")
+    return user
+
+
+def owned_mailbox_filter(user: User):
+    if is_user_admin(user):
+        return or_(Mailbox.owner_id == user.id, Mailbox.owner_id.is_(None))
+    return Mailbox.owner_id == user.id
+
+
+def owned_user_id_filter(col, user: User):
+    if is_user_admin(user):
+        return or_(col == user.id, col.is_(None))
+    return col == user.id
+
+
+def get_user_accessible_mailbox_ids(db, user: User) -> list[int]:
+    rows = db.query(Mailbox.id).filter(owned_mailbox_filter(user)).all()
+    return [int(r[0]) for r in rows]
 
 
 def get_authenticated_agent_user_id(request: Optional[Request] = None) -> Optional[int]:
@@ -677,10 +851,11 @@ def get_authenticated_agent_user(request: Optional[Request] = None) -> Optional[
         return None
     with SessionLocal() as db:
         user = db.query(User).filter(User.id == uid).first()
-        if user is not None:
-            _ = (user.id, user.username, user.email, user.settings_json, user.api_key)
+        if user is not None and is_user_active(user):
+            _ = (user.id, user.username, user.email, user.role, user.is_active, user.settings_json, user.api_key)
             db.expunge(user)
-        return user
+            return user
+        return None
 
 
 def _extract_bearer_or_api_key(request: Request) -> str:
@@ -695,18 +870,23 @@ def _extract_bearer_or_api_key(request: Request) -> str:
 
 def check_request_auth(request: Request) -> Tuple[bool, str]:
     with SessionLocal() as db:
-        user = db.query(User).order_by(User.id.asc()).first()
-        if not user or not user.password_hash:
-            return False, ""
-
         token_hdr = _extract_bearer_or_api_key(request)
-        if token_hdr and user.api_key and hmac.compare_digest(token_hdr, user.api_key):
-            request.state.api_key_user_id = int(user.id)
-            return True, "api_key"
+        if token_hdr:
+            api_user = _lookup_user_by_api_key(db, token_hdr)
+            if api_user is not None:
+                request.state.user_id = int(api_user.id)
+                request.state.api_key_user_id = int(api_user.id)
+                request.state.is_admin = is_user_admin(api_user)
+                return True, "api_key"
 
         cookie_val = request.cookies.get(COOKIE_NAME)
-        if cookie_val and verify_session_token(cookie_val, user):
-            return True, "session"
+        if cookie_val:
+            uid = _extract_session_uid(cookie_val)
+            sess_user = db.query(User).filter(User.id == uid).first() if uid is not None else None
+            if sess_user is not None and is_user_active(sess_user) and verify_session_token(cookie_val, sess_user):
+                request.state.user_id = int(sess_user.id)
+                request.state.is_admin = is_user_admin(sess_user)
+                return True, "session"
 
         return False, ""
 
@@ -799,23 +979,175 @@ def normalize_agent_policy(raw: Any) -> dict[str, Any]:
     }
 
 
+def _coerce_cap_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
+def normalize_admin_cap(raw: Any, is_admin: bool = False) -> dict[str, Any]:
+    """Normalize admin-enforced capability ceiling for a member user."""
+    if is_admin:
+        return {
+            "can_send": True,
+            "can_add_external": True,
+            "allow_temp_provision": True,
+            "allow_agent_send": True,
+            "allow_agent_sync": True,
+            "allow_agent_triage": True,
+            "temp_quota": 500,
+            "temp_rate_per_hour": 100,
+            "default_temp_ttl_hours": 168,
+            "max_temp_ttl_hours": 8760,
+        }
+    src = raw if isinstance(raw, dict) else {}
+    max_ttl = _coerce_cap_int(src.get("max_temp_ttl_hours"), DEFAULT_ADMIN_CAP["max_temp_ttl_hours"], 1, 8760)
+    def_ttl = _coerce_cap_int(src.get("default_temp_ttl_hours"), DEFAULT_ADMIN_CAP["default_temp_ttl_hours"], 1, max_ttl)
+    return {
+        "can_send": _coerce_policy_bool(src.get("can_send"), DEFAULT_ADMIN_CAP["can_send"]),
+        "can_add_external": _coerce_policy_bool(src.get("can_add_external"), DEFAULT_ADMIN_CAP["can_add_external"]),
+        "allow_temp_provision": _coerce_policy_bool(src.get("allow_temp_provision"), DEFAULT_ADMIN_CAP["allow_temp_provision"]),
+        "allow_agent_send": _coerce_policy_bool(src.get("allow_agent_send"), DEFAULT_ADMIN_CAP["allow_agent_send"]),
+        "allow_agent_sync": _coerce_policy_bool(src.get("allow_agent_sync"), DEFAULT_ADMIN_CAP["allow_agent_sync"]),
+        "allow_agent_triage": _coerce_policy_bool(src.get("allow_agent_triage"), DEFAULT_ADMIN_CAP["allow_agent_triage"]),
+        "temp_quota": _coerce_cap_int(src.get("temp_quota"), DEFAULT_ADMIN_CAP["temp_quota"], 0, 500),
+        "temp_rate_per_hour": _coerce_cap_int(src.get("temp_rate_per_hour"), DEFAULT_ADMIN_CAP["temp_rate_per_hour"], 0, 100),
+        "default_temp_ttl_hours": def_ttl,
+        "max_temp_ttl_hours": max_ttl,
+    }
+
+
+def get_admin_cap(user: Optional[User] = None, user_id: Optional[int] = None) -> dict[str, Any]:
+    if user is not None:
+        raw = (user.settings or {}).get("admin_cap")
+        return normalize_admin_cap(raw, is_admin=is_user_admin(user))
+    with SessionLocal() as db:
+        u = db.query(User).filter(User.id == int(user_id)).first() if user_id is not None else get_primary_admin(db)
+        if not u:
+            return normalize_admin_cap(None, is_admin=False)
+        return normalize_admin_cap((u.settings or {}).get("admin_cap"), is_admin=is_user_admin(u))
+
+
+def compute_effective_agent_policy(user: User) -> dict[str, Any]:
+    """Return user's `agent_policy` intersected with admin-enforced `admin_cap`."""
+    raw_cfg = user.settings or {}
+    pol = normalize_agent_policy(raw_cfg.get("agent_policy"))
+    if is_user_admin(user):
+        return pol
+    cap = normalize_admin_cap(raw_cfg.get("admin_cap"), is_admin=False)
+    return {
+        "allow_send": bool(pol["allow_send"] and cap["can_send"] and cap["allow_agent_send"]),
+        "allow_provision": bool(pol["allow_provision"] and cap["allow_temp_provision"]),
+        "allow_triage": bool(pol["allow_triage"] and cap["allow_agent_triage"]),
+        "allow_sync": bool(pol["allow_sync"] and cap["allow_agent_sync"]),
+        "allowed_addresses": list(pol["allowed_addresses"]),
+    }
+
+
+def get_user_temp_grants(db, user: User) -> list[dict[str, Any]]:
+    if is_user_admin(user):
+        doms = db.query(Domain).filter(Domain.is_external == False).order_by(Domain.id.asc()).all()
+        return [
+            {
+                "domain_id": d.id,
+                "domain_name": d.name,
+                "allow_temp": True,
+                "prefix_mode": "namespaced_custom",
+                "namespace": normalize_namespace("", user.username or "admin"),
+            }
+            for d in doms
+        ]
+    rows = (
+        db.query(UserDomainGrant, Domain)
+        .join(Domain, UserDomainGrant.domain_id == Domain.id)
+        .filter(
+            UserDomainGrant.user_id == user.id,
+            UserDomainGrant.allow_temp == True,
+            Domain.is_external == False,
+        )
+        .order_by(Domain.id.asc())
+        .all()
+    )
+    return [
+        {
+            "domain_id": d.id,
+            "domain_name": d.name,
+            "allow_temp": True,
+            "prefix_mode": g.prefix_mode if g.prefix_mode in VALID_PREFIX_MODES else "random_only",
+            "namespace": normalize_namespace(g.namespace, user.username or "u"),
+        }
+        for g, d in rows
+    ]
+
+
+def get_user_temp_usage(db, user: User) -> dict[str, int]:
+    cap = get_admin_cap(user=user)
+    active_count = (
+        db.query(Mailbox)
+        .filter(owned_mailbox_filter(user), Mailbox.is_temp == True, Mailbox.is_external == False)
+        .count()
+    )
+    return {"active_count": int(active_count), "quota": int(cap["temp_quota"])}
+
+
+def build_user_capabilities(user: User, grants: list[dict[str, Any]]) -> dict[str, Any]:
+    adm = is_user_admin(user)
+    cap = get_admin_cap(user=user)
+    return {
+        "can_manage_users": adm,
+        "can_manage_domains": adm,
+        "can_create_permanent_mailbox": adm,
+        "can_create_temp_mailbox": bool(adm or (cap["allow_temp_provision"] and len(grants) > 0)),
+        "can_send": bool(adm or cap["can_send"]),
+        "can_add_external": bool(adm or cap["can_add_external"]),
+    }
+
+
+def seed_default_user_labels(db, user: User) -> None:
+    defaults = [
+        {"name": "常用邮箱", "icon": "Inbox", "color": "#6366f1", "sort_order": 1},
+        {"name": "临时邮箱", "icon": "Clock", "color": "#f59e0b", "sort_order": 2},
+    ]
+    for item in defaults:
+        exists = (
+            db.query(MailboxLabel.id)
+            .filter(MailboxLabel.user_id == user.id, MailboxLabel.name == item["name"])
+            .first()
+        )
+        if not exists:
+            db.add(MailboxLabel(user_id=user.id, **item))
+    cfg = dict(user.settings or {})
+    cfg["default_labels_initialized"] = True
+    user.settings = cfg
+
+
 def get_agent_policy(user_id: Optional[int] = None) -> dict[str, Any]:
+    """Return effective agent policy (intersected with admin_cap for non-admins)."""
     with SessionLocal() as db:
         if user_id is not None:
-            user = db.query(User).filter(User.id == user_id).first()
+            user = db.query(User).filter(User.id == int(user_id)).first()
         else:
-            user = db.query(User).order_by(User.id.asc()).first()
-        raw = (user.settings or {}) if user else {}
-        return normalize_agent_policy(raw.get("agent_policy"))
+            user = get_primary_admin(db)
+        if not user or not is_user_active(user):
+            return {
+                "allow_send": False,
+                "allow_provision": False,
+                "allow_triage": False,
+                "allow_sync": False,
+                "allowed_addresses": [],
+            }
+        return compute_effective_agent_policy(user)
 
 
 def update_agent_policy(policy_raw: dict[str, Any], user_id: Optional[int] = None) -> dict[str, Any]:
     normalized = normalize_agent_policy(policy_raw)
     with SessionLocal() as db:
         if user_id is not None:
-            user = db.query(User).filter(User.id == user_id).first()
+            user = db.query(User).filter(User.id == int(user_id)).first()
         else:
-            user = db.query(User).order_by(User.id.asc()).first()
+            user = get_primary_admin(db)
         if not user:
             return normalized
         cfg = dict(user.settings or {})
@@ -824,522 +1156,6 @@ def update_agent_policy(policy_raw: dict[str, Any], user_id: Optional[int] = Non
         db.commit()
         return normalized
 
-
-ACCOUNT_HTML = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>账户安全 · PrismMail</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100vh;
-      background: #09090b;
-      color: #f4f4f5;
-      font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
-      padding: 44px 20px;
-      display: flex;
-      justify-content: center;
-      -webkit-font-smoothing: antialiased;
-    }
-    .wrap { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 20px; }
-    .topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-    .back-links { display: flex; gap: 8px; flex-wrap: wrap; }
-    .pill {
-      padding: 7px 14px; border-radius: 999px; text-decoration: none;
-      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.11);
-      color: #e4e4e7; font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.15s ease;
-    }
-    .pill:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.24); color: #fff; }
-    .pill-danger { color: #fda4af; border-color: rgba(244,63,94,0.30); }
-    .pill-danger:hover { background: rgba(244,63,94,0.16); border-color: #fb7185; color: #fecdd3; }
-    .panel {
-      background: #111115; border: 1px solid rgba(255,255,255,0.09);
-      border-radius: 18px; padding: 24px;
-      box-shadow: 0 20px 44px -12px rgba(0,0,0,0.7);
-    }
-    h1 { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
-    h2 { font-size: 15.5px; font-weight: 600; margin-bottom: 6px; color: #fafafa; }
-    h3 { font-size: 13.5px; font-weight: 600; color: #fafafa; }
-    .desc { font-size: 12.5px; color: #a1a1aa; margin-bottom: 18px; line-height: 1.6; }
-    .grid { display: grid; gap: 14px; }
-    label { display: block; font-size: 12px; font-weight: 500; color: #d4d4d8; margin-bottom: 5px; }
-    input[type="text"], input[type="password"], textarea {
-      width: 100%; padding: 0 13px; border-radius: 10px;
-      border: 1px solid rgba(255,255,255,0.12); background: #09090b;
-      color: #fafafa; font-size: 13.5px; outline: none;
-    }
-    input[type="text"], input[type="password"] { height: 40px; }
-    textarea {
-      min-height: 76px; padding: 10px 13px; resize: vertical;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5;
-    }
-    input:focus, textarea:focus { border-color: #3b82f6; }
-    .btn {
-      height: 38px; padding: 0 18px; border-radius: 10px; border: none;
-      background: #f4f4f5; color: #09090b;
-      font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
-    }
-    .btn:hover { background: #ffffff; }
-    .btn-outline {
-      height: 38px; padding: 0 14px; border-radius: 10px;
-      border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.04);
-      color: #e4e4e7; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
-    }
-    .btn-outline:hover { background: rgba(255,255,255,0.10); border-color: rgba(255,255,255,0.28); }
-    .btn-sm { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
-    .key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .key-row input { flex: 1 1 240px; }
-    .code-box {
-      margin-top: 12px; padding: 12px 14px; border-radius: 11px;
-      background: #09090b; border: 1px solid rgba(255,255,255,0.08);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px; color: #93c5fd; overflow-x: auto; line-height: 1.55;
-      white-space: pre;
-    }
-    .msg { margin-top: 12px; font-size: 12.5px; font-weight: 500; display: none; }
-    .mcp-drawer {
-      margin-top: 18px; padding-top: 18px;
-      border-top: 1px solid rgba(255,255,255,0.08);
-    }
-    .mcp-header {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
-    }
-    .mcp-sub { font-size: 12px; color: #a1a1aa; margin-top: 2px; }
-    .mcp-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-    .mcp-tab {
-      padding: 6px 11px; border-radius: 8px;
-      border: 1px solid rgba(255,255,255,0.11); background: rgba(255,255,255,0.03);
-      color: #a1a1aa; font-size: 12px; font-weight: 500; cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .mcp-tab:hover { color: #fafafa; border-color: rgba(255,255,255,0.24); }
-    .mcp-tab.active {
-      background: rgba(59,130,246,0.18); border-color: rgba(96,165,250,0.55);
-      color: #dbeafe;
-    }
-    .mcp-hint { font-size: 11.5px; color: #a1a1aa; margin-top: 8px; line-height: 1.5; }
-    .policy-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
-    .policy-item {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px;
-      padding: 12px 14px; border-radius: 12px;
-      background: #09090b; border: 1px solid rgba(255,255,255,0.08);
-    }
-    .policy-item.warn { border-color: rgba(244,63,94,0.25); }
-    .policy-meta { display: flex; flex-direction: column; gap: 3px; }
-    .policy-title { font-size: 13px; font-weight: 600; color: #fafafa; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .policy-desc { font-size: 12px; color: #a1a1aa; line-height: 1.5; }
-    .badge {
-      font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-      background: rgba(59,130,246,0.15); color: #93c5fd;
-    }
-    .badge-warn { background: rgba(244,63,94,0.16); color: #fda4af; }
-    .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; margin: 0; }
-    .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
-    .slider {
-      position: absolute; cursor: pointer; inset: 0;
-      background: rgba(255,255,255,0.14); border-radius: 999px;
-      transition: background 0.18s ease;
-    }
-    .slider::before {
-      content: ""; position: absolute; height: 18px; width: 18px;
-      left: 3px; top: 3px; border-radius: 50%;
-      background: #f4f4f5; transition: transform 0.18s ease;
-    }
-    .switch input:checked + .slider { background: #3b82f6; }
-    .switch input:checked + .slider::before { transform: translateX(18px); }
-    .switch.warn input:checked + .slider { background: #e11d48; }
-    .switch input:focus-visible + .slider { outline: 2px solid #93c5fd; outline-offset: 2px; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="topbar">
-      <div>
-        <h1>账户安全</h1>
-        <p style="font-size:12.5px;color:#a1a1aa;margin-top:4px;">管理登录凭据、API 密钥与 AI Agent MCP 权限</p>
-      </div>
-      <div class="back-links">
-        <a class="pill" href="/">← 返回邮局</a>
-        <a class="pill" href="/ui">界面主题</a>
-        <button type="button" class="pill pill-danger" id="logoutBtn">退出登录</button>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h2>登录密码</h2>
-      <p class="desc">更新用户名或密码后，其他设备上的登录状态将失效。</p>
-      <form id="pwForm" class="grid">
-        <div>
-          <label>用户名</label>
-          <input type="text" id="accUser" required />
-        </div>
-        <div>
-          <label>当前密码</label>
-          <input type="password" id="curPw" placeholder="输入当前密码" required />
-        </div>
-        <div>
-          <label>新密码</label>
-          <input type="password" id="newPw" placeholder="至少 10 位" minlength="10" required />
-        </div>
-        <div>
-          <button type="submit" class="btn">保存修改</button>
-          <div id="pwMsg" class="msg"></div>
-        </div>
-      </form>
-    </div>
-
-    <div class="panel">
-      <h2>API 密钥</h2>
-      <p class="desc">调用 MCP (/mcp) 或自动化 REST 接口时，请在请求头携带此 Bearer 密钥。默认脱敏显示，可验证密码查看或直接重置。</p>
-      <div class="key-row">
-        <input type="text" id="apiKeyInput" readonly style="font-family:monospace;" />
-        <button type="button" class="btn" id="copyKeyBtn">复制</button>
-        <button type="button" class="btn-outline" id="revealKeyBtn">查看</button>
-        <button type="button" class="btn-outline" id="rotateKeyBtn">重置</button>
-      </div>
-      <pre class="code-box" id="curlPreview">curl -s -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" "https://mail.example.com/api/agent/code?address=admin@example.com"</pre>
-      <div id="keyMsg" class="msg"></div>
-
-      <div class="mcp-drawer">
-        <div class="mcp-header">
-          <div>
-            <h3>60 秒接入 AI Agent（MCP）</h3>
-            <p class="mcp-sub">原生 Remote Streamable HTTP 端点，复制下方配置即可接入任意支持 MCP 的客户端。</p>
-          </div>
-          <button type="button" class="btn-outline btn-sm" id="copyMcpBtn">复制配置</button>
-        </div>
-        <div class="mcp-tabs" id="mcpTabs" role="tablist">
-          <button type="button" class="mcp-tab active" data-tab="claude-code">Claude Code</button>
-          <button type="button" class="mcp-tab" data-tab="cursor">Cursor</button>
-          <button type="button" class="mcp-tab" data-tab="antigravity">Antigravity</button>
-          <button type="button" class="mcp-tab" data-tab="gui">Cherry / Dify / n8n</button>
-          <button type="button" class="mcp-tab" data-tab="openclaw">OpenClaw / Hermes</button>
-          <button type="button" class="mcp-tab" data-tab="claude-desktop">Claude Desktop</button>
-        </div>
-        <pre class="code-box" id="mcpSnippet"></pre>
-        <p class="mcp-hint" id="mcpHint"></p>
-        <div id="mcpMsg" class="msg"></div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <h2>AI Agent 权限策略</h2>
-      <p class="desc">细粒度控制 Bearer API Key 通过 MCP 与 /api/agent/* 访问邮局时的能力边界。默认关闭外发与开箱，推荐仅开放整理与草稿。</p>
-      <form id="policyForm" class="grid">
-        <div class="policy-list">
-          <div class="policy-item">
-            <div class="policy-meta">
-              <div class="policy-title">整理邮件与创建草稿 <span class="badge">allow_triage</span></div>
-              <div class="policy-desc">允许标记已读、归档、加标签、写摘要以及在草稿箱创建待审草稿（不触发真实外发）。</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="polAllowTriage" />
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div class="policy-item">
-            <div class="policy-meta">
-              <div class="policy-title">触发外部邮箱同步 <span class="badge">allow_sync</span></div>
-              <div class="policy-desc">允许在等待验证码或检索邮件时触发已接入外部 IMAP 邮箱的定向实时同步。</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="polAllowSync" />
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div class="policy-item">
-            <div class="policy-meta">
-              <div class="policy-title">开通临时别名邮箱 <span class="badge">allow_provision</span></div>
-              <div class="policy-desc">允许 Agent 在自有本地域名下自动创建新别名邮箱（用于注册/验证码隔离，默认关闭）。</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="polAllowProvision" />
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div class="policy-item warn">
-            <div class="policy-meta">
-              <div class="policy-title">允许直接外发邮件 — 谨慎开启 <span class="badge badge-warn">allow_send</span></div>
-              <div class="policy-desc">允许 REST /api/agent/send 与 /reply 直接通过 SMTP 外发邮件（存在提示词注入外泄风险；MCP 默认仅写草稿箱）。</div>
-            </div>
-            <label class="switch warn">
-              <input type="checkbox" id="polAllowSend" />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
-
-        <div>
-          <label for="polAllowedAddresses">允许访问的邮箱白名单（逗号或换行分隔，留空表示不限制邮箱）</label>
-          <textarea id="polAllowedAddresses" placeholder="verify@example.com&#10;bot@example.com"></textarea>
-        </div>
-
-        <div>
-          <button type="submit" class="btn" id="savePolicyBtn">保存 Agent 策略</button>
-          <div id="policyMsg" class="msg"></div>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <script>
-    let currentEmail = 'admin@example.com';
-    let currentKeyValue = '';
-    let keyRevealed = false;
-    let activeMcpTab = 'claude-code';
-    const CSRF_HDR = { 'X-Requested-With': 'PrismMail' };
-
-    const MCP_HINTS = {
-      'claude-code': '在终端执行上述命令即可注册 Streamable HTTP MCP 服务；建议搭配仓库内 skills/prism-mail/SKILL.md 使用。',
-      'cursor': '粘贴至项目根目录 .cursor/mcp.json 或全局 ~/.cursor/mcp.json 后重载 Cursor 生效。',
-      'antigravity': '粘贴至 Antigravity 的 mcp_config.json（使用 serverUrl + headers 直连原生 /mcp）。',
-      'gui': '在 Cherry Studio / Dify / n8n 的 MCP 设置中选择 Streamable HTTP，按以上字段填入端点与认证头即可。',
-      'openclaw': '将上述 MCP 配置加入 OpenClaw / Hermes 配置，并加载 skills/prism-mail/SKILL.md 工作流指引。',
-      'claude-desktop': '粘贴至 claude_desktop_config.json；通过 mcp-remote 桥接本地或自建域名的 /mcp 端点。'
-    };
-
-    function buildMcpSnippet(tabId) {
-      const mcpUrl = `${window.location.origin}/mcp`;
-      const token = keyRevealed && currentKeyValue ? currentKeyValue : '<YOUR_API_KEY>';
-      if (tabId === 'claude-code') {
-        return `claude mcp add --transport http prism-mail "${mcpUrl}" \\\\` + '\\n' + `  --header "Authorization: Bearer ${token}"`;
-      }
-      if (tabId === 'cursor') {
-        return JSON.stringify({
-          mcpServers: {
-            'prism-mail': {
-              url: mcpUrl,
-              headers: { Authorization: `Bearer ${token}` }
-            }
-          }
-        }, null, 2);
-      }
-      if (tabId === 'antigravity') {
-        return JSON.stringify({
-          mcpServers: {
-            'prism-mail': {
-              serverUrl: mcpUrl,
-              headers: { Authorization: `Bearer ${token}` }
-            }
-          }
-        }, null, 2);
-      }
-      if (tabId === 'gui') {
-        return [
-          'Transport / 传输类型: Streamable HTTP',
-          `Endpoint URL:        ${mcpUrl}`,
-          'Header Name:         Authorization',
-          `Header Value:        Bearer ${token}`
-        ].join('\\n');
-      }
-      if (tabId === 'openclaw') {
-        return JSON.stringify({
-          mcpServers: {
-            'prism-mail': {
-              transport: 'streamable-http',
-              url: mcpUrl,
-              headers: { Authorization: `Bearer ${token}` }
-            }
-          }
-        }, null, 2);
-      }
-      return JSON.stringify({
-        mcpServers: {
-          'prism-mail': {
-            command: 'npx',
-            args: [
-              '-y',
-              'mcp-remote',
-              mcpUrl,
-              '--transport',
-              'http-only',
-              '--header',
-              `Authorization:Bearer ${token}`
-            ]
-          }
-        }
-      }, null, 2);
-    }
-
-    function renderMcpDrawer() {
-      document.getElementById('mcpSnippet').textContent = buildMcpSnippet(activeMcpTab);
-      document.getElementById('mcpHint').textContent = MCP_HINTS[activeMcpTab] || '';
-      const tabs = document.querySelectorAll('#mcpTabs .mcp-tab');
-      tabs.forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.tab === activeMcpTab);
-      });
-    }
-
-    function applyPolicyToForm(pol) {
-      const safePol = (pol && typeof pol === 'object') ? pol : {};
-      document.getElementById('polAllowTriage').checked = safePol.allow_triage !== undefined ? Boolean(safePol.allow_triage) : true;
-      document.getElementById('polAllowSync').checked = safePol.allow_sync !== undefined ? Boolean(safePol.allow_sync) : true;
-      document.getElementById('polAllowProvision').checked = Boolean(safePol.allow_provision);
-      document.getElementById('polAllowSend').checked = Boolean(safePol.allow_send);
-      const addrs = Array.isArray(safePol.allowed_addresses) ? safePol.allowed_addresses : [];
-      document.getElementById('polAllowedAddresses').value = addrs.join('\\n');
-    }
-
-    async function loadAgentPolicy() {
-      try {
-        const res = await fetch('/api/user/settings', { headers: CSRF_HDR });
-        if (!res.ok) return;
-        const d = await res.json();
-        const pol = d && d.settings ? d.settings.agent_policy : null;
-        applyPolicyToForm(pol);
-      } catch (_) {}
-    }
-
-    async function loadMe() {
-      const res = await fetch('/api/auth/me', { headers: CSRF_HDR });
-      if (res.status === 401) { window.location.href = '/login?next=/account'; return; }
-      const d = await res.json();
-      document.getElementById('accUser').value = d.username;
-      if (d.email) currentEmail = d.email;
-      setKey(d.api_key || d.api_key_masked || '', Boolean(d.api_key));
-      if (d.agent_policy) applyPolicyToForm(d.agent_policy);
-    }
-
-    function setKey(k, revealed) {
-      keyRevealed = Boolean(revealed);
-      currentKeyValue = k || '';
-      document.getElementById('apiKeyInput').value = currentKeyValue;
-      const previewVal = keyRevealed ? currentKeyValue : '<YOUR_API_KEY>';
-      document.getElementById('curlPreview').textContent =
-        `curl -s -H "Authorization: Bearer ${previewVal}" "${window.location.origin}/api/agent/code?address=${currentEmail}"`;
-      renderMcpDrawer();
-    }
-
-    function formatErr(detail, fallback) {
-      if (typeof detail === 'string' && detail) return detail;
-      if (Array.isArray(detail) && detail.length) return detail[0]?.msg || fallback;
-      return fallback;
-    }
-
-    function flash(el, text, ok) {
-      el.style.display = 'block';
-      el.style.color = ok ? '#34d399' : '#fb7185';
-      el.textContent = text;
-    }
-
-    document.getElementById('mcpTabs').addEventListener('click', (e) => {
-      const btn = e.target.closest('.mcp-tab');
-      if (!btn || !btn.dataset.tab) return;
-      activeMcpTab = btn.dataset.tab;
-      renderMcpDrawer();
-    });
-
-    document.getElementById('copyMcpBtn').addEventListener('click', async () => {
-      const text = document.getElementById('mcpSnippet').textContent || '';
-      await navigator.clipboard.writeText(text);
-      const note = keyRevealed
-        ? '✓ 已复制含完整 API Key 的 MCP 配置'
-        : '✓ 已复制 MCP 配置模板（请点击「查看」解锁密钥或手动替换 <YOUR_API_KEY>）';
-      flash(document.getElementById('mcpMsg'), note, true);
-    });
-
-    document.getElementById('logoutBtn').addEventListener('click', async () => {
-      await fetch('/api/auth/logout', { method: 'POST', headers: CSRF_HDR });
-      window.location.href = '/login';
-    });
-
-    document.getElementById('pwForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const msg = document.getElementById('pwMsg');
-      const res = await fetch('/api/auth/password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...CSRF_HDR },
-        body: JSON.stringify({
-          new_username: document.getElementById('accUser').value.trim(),
-          current_password: document.getElementById('curPw').value,
-          new_password: document.getElementById('newPw').value
-        })
-      });
-      const d = await res.json();
-      if (!res.ok) { flash(msg, formatErr(d.detail, '修改失败'), false); return; }
-      document.getElementById('curPw').value = '';
-      document.getElementById('newPw').value = '';
-      flash(msg, '✓ 密码已更新，其他设备旧会话已强制失效！', true);
-    });
-
-    document.getElementById('copyKeyBtn').addEventListener('click', async () => {
-      if (!keyRevealed) {
-        flash(document.getElementById('keyMsg'), '密钥当前处于脱敏状态，请先点击「查看」验证密码或点击「重置」生成新密钥', false);
-        return;
-      }
-      await navigator.clipboard.writeText(document.getElementById('apiKeyInput').value);
-      flash(document.getElementById('keyMsg'), '✓ 已复制 API Key 到剪贴板', true);
-    });
-
-    document.getElementById('revealKeyBtn').addEventListener('click', async () => {
-      const pw = prompt('请输入当前登录密码以查看完整 API Key：');
-      if (!pw) return;
-      const res = await fetch('/api/auth/reveal-api-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...CSRF_HDR },
-        body: JSON.stringify({ current_password: pw })
-      });
-      const d = await res.json();
-      if (!res.ok) { flash(document.getElementById('keyMsg'), d.detail || '密码验证失败', false); return; }
-      setKey(d.api_key, true);
-      flash(document.getElementById('keyMsg'), '✓ 已解锁完整 API Key 显示（下方 MCP 配置已同步填充）', true);
-    });
-
-    document.getElementById('rotateKeyBtn').addEventListener('click', async () => {
-      if (!confirm('确定重置 API Key 吗？旧密钥将立即失效。')) return;
-      const res = await fetch('/api/auth/rotate-api-key', { method: 'POST', headers: CSRF_HDR });
-      const d = await res.json();
-      if (res.ok) {
-        setKey(d.api_key, true);
-        flash(document.getElementById('keyMsg'), '✓ 已生成新 API Key，旧密钥已作废（下方 MCP 配置已同步更新）', true);
-      }
-    });
-
-    document.getElementById('policyForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const msg = document.getElementById('policyMsg');
-      const rawAddrs = document.getElementById('polAllowedAddresses').value || '';
-      const seen = new Set();
-      const allowedAddresses = [];
-      for (const part of rawAddrs.split(/[\\r\\n,;]+/)) {
-        const clean = part.trim().toLowerCase();
-        if (clean && !seen.has(clean)) {
-          seen.add(clean);
-          allowedAddresses.push(clean);
-        }
-      }
-      const policyPayload = {
-        allow_triage: document.getElementById('polAllowTriage').checked,
-        allow_provision: document.getElementById('polAllowProvision').checked,
-        allow_sync: document.getElementById('polAllowSync').checked,
-        allow_send: document.getElementById('polAllowSend').checked,
-        allowed_addresses: allowedAddresses
-      };
-      const res = await fetch('/api/user/settings', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...CSRF_HDR },
-        body: JSON.stringify({ settings: { agent_policy: policyPayload } })
-      });
-      const d = await res.json();
-      if (!res.ok) { flash(msg, formatErr(d.detail, '保存策略失败'), false); return; }
-      document.getElementById('polAllowedAddresses').value = allowedAddresses.join('\\n');
-      flash(msg, '✓ AI Agent 权限策略已保存并立即生效', true);
-    });
-
-    renderMcpDrawer();
-    loadMe();
-    loadAgentPolicy();
-  </script>
-</body>
-</html>
-"""
 
 LOGOUT_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1399,7 +1215,9 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
     async def auth_gate_middleware(request: Request, call_next):
         path = request.url.path
         request.state.auth_type = ""
+        request.state.user_id = None
         request.state.api_key_user_id = None
+        request.state.is_admin = False
 
         async def _finish(resp):
             _apply_security_headers(resp, path)
@@ -1441,6 +1259,7 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 )
 
             request.state.auth_type = "api_key"
+            request.state.user_id = user_id
             request.state.api_key_user_id = user_id
             ctx_token = MCP_CURRENT_USER_ID.set(user_id)
             try:
@@ -1544,7 +1363,7 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 content={"detail": "会话状态存储暂时不可用，请稍后重试"},
                 headers={"Retry-After": "3"},
             )
-        edition, variants = get_active_ui_prefs()
+        edition, variants = get_active_ui_prefs(user_id=get_current_user_id(request) if authed else None)
         target = safe_next_url(next, fallback=f"/{edition}/")
         if authed:
             return RedirectResponse(url=target, status_code=302)
@@ -1555,8 +1374,9 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         return HTMLResponse(ACCOUNT_HTML)
 
     @app.get("/api/settings/ui", tags=["Settings"])
-    def api_get_ui_settings():
-        edition, variants = get_active_ui_prefs()
+    def api_get_ui_settings(request: Request):
+        uid = get_current_user_id(request)
+        edition, variants = get_active_ui_prefs(user_id=uid)
         return {
             "ui_edition": edition,
             "color_mode": variants.get("color_mode", "system"),
@@ -1564,12 +1384,14 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/settings/ui", tags=["Settings"])
-    def api_update_ui_settings(payload: UiSettingsPayload):
+    def api_update_ui_settings(payload: UiSettingsPayload, request: Request):
+        uid = get_current_user_id(request)
         edition, variants = update_active_ui_prefs(
             ui_edition=payload.ui_edition,
             color_mode=payload.color_mode,
             variant_edition=payload.variant_edition,
             variant=payload.variant,
+            user_id=uid,
         )
         return {
             "status": "ok",
@@ -1584,24 +1406,27 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         ip = _client_ip(request)
         _acquire_auth_attempt(ip, detail_msg="登录尝试过于频繁，请 5 分钟后再试")
 
+        raw_username = (payload.username or "").strip()
         with SessionLocal() as db:
-            user = db.query(User).order_by(User.id.asc()).first()
-            target_username = user.username if (user and user.username) else ""
-            target_hash = user.password_hash if (user and user.password_hash) else _DUMMY_PASSWORD_HASH
-
-            username_ok = bool(user) and hmac.compare_digest(
-                payload.username.strip().encode("utf-8"),
-                target_username.encode("utf-8"),
+            user = (
+                db.query(User)
+                .filter(func.lower(User.username) == raw_username.lower())
+                .order_by(User.id.asc())
+                .first()
             )
+            target_hash = user.password_hash if (user and user.password_hash) else _DUMMY_PASSWORD_HASH
             password_ok = verify_password(payload.password, target_hash)
-            if not (username_ok and password_ok):
-                raise HTTPException(status_code=401, detail="管理员账号或密码不正确")
+            if not (user and password_ok):
+                raise HTTPException(status_code=401, detail="用户名或密码不正确")
+            if not is_user_active(user):
+                raise HTTPException(status_code=403, detail="该账号已被管理员禁用")
 
             _clear_auth_attempts(ip)
             ttl = 30 * 86400 if payload.remember else 12 * 3600
             token = create_session_token(user, ttl_seconds=ttl)
+            logged_in_uid = int(user.id)
 
-        edition, _ = get_active_ui_prefs()
+        edition, _ = get_active_ui_prefs(user_id=logged_in_uid)
         resp = JSONResponse({
             "status": "ok",
             "redirect": safe_next_url(payload.next, fallback=f"/{edition}/"),
@@ -1636,19 +1461,33 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         return HTMLResponse(LOGOUT_HTML)
 
     @app.get("/api/auth/me", tags=["Auth"])
-    def api_auth_me():
-        edition, variants = get_active_ui_prefs()
+    def api_auth_me(request: Request):
         with SessionLocal() as db:
-            user = db.query(User).order_by(User.id.asc()).first()
+            user = require_current_user(request, db)
+            edition, variants = get_active_ui_prefs(user_id=user.id)
+            grants = get_user_temp_grants(db, user)
+            usage = get_user_temp_usage(db, user)
+            raw_pol = normalize_agent_policy((user.settings or {}).get("agent_policy"))
+            eff_pol = compute_effective_agent_policy(user)
+            adm_cap = get_admin_cap(user=user)
             return {
+                "id": user.id,
                 "username": user.username,
                 "display_name": user.display_name,
                 "email": user.email,
+                "role": user.role or "member",
+                "is_admin": is_user_admin(user),
+                "is_active": is_user_active(user),
                 "api_key": None,
                 "api_key_masked": mask_api_key(user.api_key),
                 "ui_edition": edition,
                 "variants": variants,
-                "agent_policy": normalize_agent_policy((user.settings or {}).get("agent_policy")),
+                "agent_policy": raw_pol,
+                "effective_agent_policy": eff_pol,
+                "admin_cap": adm_cap,
+                "temp_grants": grants,
+                "temp_usage": usage,
+                "capabilities": build_user_capabilities(user, grants),
             }
 
     @app.post("/api/auth/reveal-api-key", tags=["Auth"])
@@ -1656,9 +1495,9 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         reauth_key = f"reauth:{_client_ip(request)}"
         _acquire_auth_attempt(reauth_key, detail_msg="密码验证尝试过于频繁，请 5 分钟后再试")
         with SessionLocal() as db:
-            user = db.query(User).order_by(User.id.asc()).first()
-            target_hash = user.password_hash if (user and user.password_hash) else _DUMMY_PASSWORD_HASH
-            if not user or not verify_password(payload.current_password, target_hash):
+            user = require_current_user(request, db)
+            target_hash = user.password_hash or _DUMMY_PASSWORD_HASH
+            if not verify_password(payload.current_password, target_hash):
                 raise HTTPException(status_code=400, detail="当前密码验证未通过")
             _clear_auth_attempts(reauth_key)
             return {"status": "ok", "api_key": user.api_key}
@@ -1668,38 +1507,52 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         reauth_key = f"reauth:{_client_ip(request)}"
         _acquire_auth_attempt(reauth_key, detail_msg="密码验证尝试过于频繁，请 5 分钟后再试")
         with SessionLocal() as db:
-            user = db.query(User).order_by(User.id.asc()).first()
-            target_hash = user.password_hash if (user and user.password_hash) else _DUMMY_PASSWORD_HASH
-            if not user or not verify_password(payload.current_password, target_hash):
+            user = require_current_user(request, db)
+            target_hash = user.password_hash or _DUMMY_PASSWORD_HASH
+            if not verify_password(payload.current_password, target_hash):
                 raise HTTPException(status_code=400, detail="当前密码验证未通过")
             _clear_auth_attempts(reauth_key)
 
             if payload.new_username and payload.new_username.strip():
-                user.username = payload.new_username.strip()
+                cand_u = payload.new_username.strip()
+                if not USERNAME_RE.match(cand_u):
+                    raise HTTPException(status_code=400, detail="用户名格式无效（需 2–49 位字母、数字或 ._-）")
+                conflict = (
+                    db.query(User.id)
+                    .filter(func.lower(User.username) == cand_u.lower(), User.id != user.id)
+                    .first()
+                )
+                if conflict:
+                    raise HTTPException(status_code=409, detail="该用户名已被占用")
+                user.username = cand_u
             user.password_hash = hash_password(payload.new_password)
             user.session_secret = secrets.token_hex(32)
             db.commit()
             db.refresh(user)
             new_token = create_session_token(user, ttl_seconds=30 * 86400)
+            updated_username = user.username
+            primary_adm = get_primary_admin(db)
+            is_primary_adm = bool(is_user_admin(user) and primary_adm and primary_adm.id == user.id)
 
         # Rotating the signing key already invalidates every prior session.
         # Keep persisted revocations until their TTL expires.
+        if is_primary_adm:
+            cred_file = os.path.join(DATA_DIR, ".initial_admin_credentials")
+            try:
+                if os.path.isfile(cred_file):
+                    os.remove(cred_file)
+            except Exception:
+                pass
 
-        cred_file = os.path.join(DATA_DIR, ".initial_admin_credentials")
-        try:
-            if os.path.isfile(cred_file):
-                os.remove(cred_file)
-        except Exception:
-            pass
-
-        resp = JSONResponse({"status": "updated", "username": user.username})
+        resp = JSONResponse({"status": "updated", "username": updated_username})
         _set_session_cookie(resp, token=new_token, max_age=30 * 86400, secure=_is_https(request))
         return resp
 
     @app.post("/api/auth/rotate-api-key", tags=["Auth"])
-    def api_rotate_key():
+    def api_rotate_key(request: Request):
         with SessionLocal() as db:
-            user = db.query(User).order_by(User.id.asc()).first()
+            user = require_current_user(request, db)
             user.api_key = generate_api_key()
+            user.api_key_hash = hash_api_key(user.api_key)
             db.commit()
             return {"status": "rotated", "api_key": user.api_key}
