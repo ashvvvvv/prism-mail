@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from starlette.concurrency import run_in_threadpool
 
+import mcp_oauth
 from account_portal_html import ACCOUNT_HTML
 from database import (
     DATA_DIR,
@@ -1210,6 +1211,12 @@ LOGOUT_HTML = """<!DOCTYPE html>
 
 def register_auth_middleware_and_routes(app: FastAPI) -> None:
     ensure_user_auth_ready()
+    oauth = mcp_oauth.configured_server()
+    if oauth:
+        oauth.install(app, COOKIE_NAME)
+
+    def on_oauth_origin(request: Request) -> bool:
+        return oauth is not None and _is_https(request) and request.headers.get("host", "").lower() == oauth.host
 
     @app.middleware("http")
     async def auth_gate_middleware(request: Request, call_next):
@@ -1221,7 +1228,29 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
 
         async def _finish(resp):
             _apply_security_headers(resp, path)
+            if oauth and (path.startswith("/oauth/") or path in mcp_oauth.PUBLIC_PATHS):
+                resp.headers["Cache-Control"] = "no-store"
+                # Keep Origin on the same-site consent form POST, never send the
+                # authorization request as a referrer to a third-party callback.
+                resp.headers["Referrer-Policy"] = "same-origin" if path == mcp_oauth.CONSENT_PATH else "no-referrer"
             return resp
+
+        if oauth and (path in mcp_oauth.PUBLIC_PATHS or path in (
+            mcp_oauth.CONSENT_PATH, mcp_oauth.APPROVE_PATH,
+        )):
+            if not on_oauth_origin(request):
+                return await _finish(JSONResponse({"error": "invalid_request"}, status_code=400))
+            if path in mcp_oauth.PUBLIC_PATHS:
+                # These endpoints authenticate OAuth clients, never browser cookies.
+                if path == "/oauth/register" and request.method == "POST":
+                    try:
+                        _acquire_auth_attempt("mcp-register:" + _client_ip(request))
+                    except HTTPException:
+                        return await _finish(JSONResponse(
+                            {"error": "temporarily_unavailable"}, status_code=429,
+                            headers={"Retry-After": str(LOCKOUT_WINDOW_SECONDS)},
+                        ))
+                return await _finish(await call_next(request))
 
         if _is_mcp_path(path):
             origin_hdr = request.headers.get("origin")
@@ -1248,23 +1277,33 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 return await _finish(preflight_resp)
 
             bearer_token = _extract_strict_bearer_token(request)
-            user_id = await run_in_threadpool(_authenticate_mcp_bearer, bearer_token) if bearer_token else None
+            is_oauth = oauth is not None and bearer_token.startswith("pm_at_")
+            if is_oauth:
+                user_id = await run_in_threadpool(oauth.authenticate, bearer_token) if on_oauth_origin(request) else None
+            else:
+                user_id = await run_in_threadpool(_authenticate_mcp_bearer, bearer_token) if bearer_token else None
             if user_id is None:
                 return await _finish(
                     JSONResponse(
                         status_code=401,
-                        content={"detail": "MCP 端点仅接受有效的 Authorization: Bearer <API_KEY> 鉴权"},
-                        headers={"WWW-Authenticate": "Bearer"},
+                        content={"detail": (
+                            "MCP 端点需要有效的 Bearer 凭据" if oauth else
+                            "MCP 端点仅接受有效的 Authorization: Bearer <API_KEY> 鉴权"
+                        )},
+                        headers={"WWW-Authenticate": oauth.challenge if oauth else "Bearer"},
                     )
                 )
 
-            request.state.auth_type = "api_key"
+            request.state.auth_type = "oauth" if is_oauth else "api_key"
             request.state.user_id = user_id
-            request.state.api_key_user_id = user_id
+            if not is_oauth:
+                request.state.api_key_user_id = user_id
             ctx_token = MCP_CURRENT_USER_ID.set(user_id)
+            readonly = mcp_oauth.READ_ONLY.set(is_oauth)
             try:
                 resp = await call_next(request)
             finally:
+                mcp_oauth.READ_ONLY.reset(readonly)
                 MCP_CURRENT_USER_ID.reset(ctx_token)
 
             if "access-control-allow-credentials" in resp.headers:
@@ -1311,6 +1350,12 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                     )
                 )
             if auth_type == "session" and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                if oauth and path == mcp_oauth.APPROVE_PATH and request.method == "POST":
+                    # Native consent form: require the exact issuer and a one-time,
+                    # session-bound CSRF ticket verified in McpOAuth.decide.
+                    if request.headers.get("origin") != oauth.issuer:
+                        return await _finish(JSONResponse({"error": "access_denied"}, status_code=403))
+                    return await _finish(await call_next(request))
                 if "origin" in request.headers:
                     origin = request.headers.get("origin", "")
                     if not origin.strip() or not _is_origin_allowed(origin, request):
@@ -1480,6 +1525,7 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 "is_active": is_user_active(user),
                 "api_key": None,
                 "api_key_masked": mask_api_key(user.api_key),
+                "mcp_oauth_resource": oauth.resource if oauth else None,
                 "ui_edition": edition,
                 "variants": variants,
                 "agent_policy": raw_pol,

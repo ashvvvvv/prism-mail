@@ -601,6 +601,19 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           <p class="hint mcp-hint" id="mcpHint"></p>
         </section>
 
+        <section class="block" id="oauthBlock" aria-labelledby="h-oauth" hidden>
+          <div class="block-head">
+            <div>
+              <h2 id="h-oauth">MCP 只读授权 · OAuth</h2>
+              <p class="lede">在支持 OAuth 的客户端中填写下方地址，再回到邮局确认授权。若管理员已启用 Gemini，可从 Connectors → Custom 添加。无需复制 API 密钥。</p>
+            </div>
+            <button type="button" class="btn ghost sm" id="copyOAuthBtn">复制地址</button>
+          </div>
+          <div class="code"><pre id="oauthResource"></pre></div>
+          <p class="hint">仅允许列出邮箱、搜索和阅读邮件。邮箱白名单同样适用，请先检查下方范围。客户端回调地址须由管理员预先允许。</p>
+          <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 只读授权</button>
+        </section>
+
         <section class="block" aria-labelledby="h-policy">
           <div class="block-head">
             <div>
@@ -1952,10 +1965,23 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       }
       copyText(state.keyValue, '已复制 API Key');
     });
+    $('copyOAuthBtn').addEventListener('click', () => {
+      copyText($('oauthResource').textContent, '已复制 MCP 地址');
+    });
+    $('revokeOAuthBtn').addEventListener('click', async () => {
+      const ok = await openDialog({
+        title: '撤销全部 MCP 只读授权？',
+        body: '所有通过 OAuth 连接的客户端都需要重新授权。现有 API 密钥保持有效。',
+        confirmText: '全部撤销',
+        danger: true,
+        onSubmit: () => api('/api/auth/revoke-mcp-oauth', { method: 'POST' })
+      });
+      if (ok) toast('已撤销全部 MCP 只读授权');
+    });
     $('rotateKeyBtn').addEventListener('click', async () => {
       const ok = await openDialog({
         title: '重置 API 密钥？',
-        body: '旧密钥会立即失效，所有使用它的 Agent 与脚本都需要更新配置。',
+        body: '旧密钥会立即失效，所有使用它的 Agent 与脚本都需要更新配置。通过 OAuth 连接的客户端也需要重新授权。',
         confirmText: '重置密钥',
         danger: true,
         onSubmit: async () => {
@@ -2042,6 +2068,10 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
     (async () => {
       try {
         state.me = await api('/api/auth/me');
+        if (state.me.mcp_oauth_resource) {
+          $('oauthResource').textContent = state.me.mcp_oauth_resource;
+          $('oauthBlock').hidden = false;
+        }
       } catch (e) {
         $('boot').textContent = e.message || '加载失败，请刷新重试';
         return;
