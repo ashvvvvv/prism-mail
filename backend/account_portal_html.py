@@ -1367,7 +1367,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           h('button', { type: 'button', class: 'btn ghost sm', text: '重建为持久', onclick: () => restoreHistory(it, false) }),
           h('button', { type: 'button', class: 'btn ghost sm', text: '重建为临时', onclick: () => restoreHistory(it, true) })));
       } else {
-        row.classList.add('no-actions');
+        row.appendChild(h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn ghost sm', text: '复制地址', onclick: () => copyText(it.address, '已复制历史地址，可发给管理员重建') })));
       }
       return row;
     }
