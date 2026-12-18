@@ -15,9 +15,40 @@ PrismMail 为 AI Agent（Claude Code、Cursor、Antigravity、Claude Desktop、C
 
 - **端点地址**：`https://mail.example.com/mcp`（本地开发：`http://127.0.0.1:8000/mcp`；请使用精确路径 `/mcp`，不带末尾斜杠）。
 - **传输协议**：MCP Streamable HTTP（无状态 JSON 响应，`stateless_http=True, json_response=True`）。
-- **严格鉴权**：`/mcp` **仅接受** `Authorization: Bearer <API_KEY>`（明确拒绝浏览器 `prism_session` Cookie 与 `X-API-Key` 请求头；未鉴权统一返回 `401 JSON` + `WWW-Authenticate: Bearer`，不重定向至 `/login`）。
+- **严格鉴权**：`/mcp` 接受 `Authorization: Bearer <API_KEY>`，启用下方 OAuth 后也接受该资源的短期访问令牌。仅携带浏览器 Cookie 或 `X-API-Key` 时仍返回 `401 JSON` 和 `WWW-Authenticate: Bearer`。
 - **Origin 防护**：非浏览器 MCP 客户端可省略 `Origin`；携带 `Origin` 的浏览器请求仅放行 `PRISM_PUBLIC_ORIGIN` 或 `localhost`/`127.0.0.1`/`[::1]`，否则返回 `403`。
 - **内容隔离**：邮件正文与附件文本均经隐藏 CSS / 不可见 Unicode / MIME-cloak 清洗，并由随机 Nonce 不可信边界 (`<<<UNTRUSTED_*>>>`) 包裹，防止间接 Prompt Injection。
+
+<a id="oauth-mcp"></a>
+
+### 可选的只读 OAuth 授权
+
+**管理员配置**
+
+在运行后端的环境中设置以下变量并重启。将示例域名替换为实际域名。
+
+```dotenv
+PRISM_PUBLIC_ORIGIN=https://mail.example.com
+PRISM_MCP_OAUTH_GEMINI=1
+```
+
+仅支持单个 HTTPS 源。反向代理须保留原始 Host，并通过受信任的代理传递 HTTPS 协议。将 `/.well-known/` 下的发现请求和 `/oauth/` 转到同一后端。代理应限制注册请求速率，避免记录请求体、授权请求查询串及回调地址中的账号标识。各进程需要共享数据库和持久化的主密钥。
+
+Gemini 选项只允许 Google 正式、测试及沙箱回调域名下符合 `/r/user_bound_custom-mcp-…` 或 `/a/user_bound_custom-mcp-…` 格式的地址。其他受信客户端可单独设置 `PRISM_MCP_OAUTH_REDIRECT_URIS`，填写以逗号分隔的完整 HTTPS 回调地址，不允许通配符、查询串或片段。授权和换取令牌时仍严格匹配注册时的具体地址。
+
+**用户操作**
+
+1. 在「账户与 MCP」中检查邮箱白名单。留空时，客户端可读取账号允许访问的所有邮箱，正文可能含敏感信息。
+2. 复制「MCP 只读授权」下的地址。在 [Gemini 网页版](https://gemini.google.com/apps) 的 Connectors → Custom 中填入地址，使用自动注册。保留 Client ID 和 Client secret 为空。
+3. 只批准自己发起的连接。请在邮局确认当前账号和完整回调地址。授权后可尝试列出邮箱和查询未读数。
+4. 在「账户与 MCP」中可撤销本账号全部 OAuth 授权。重置 API 密钥、密码或会话密钥也会使旧授权失效。
+
+**范围和排查**
+
+- 授权范围 `mcp` 仅开放 `list_mailboxes`、`search_mails` 和 `read_mail`。每次调用均执行现有账号归属和白名单检查。禁止外部实时同步、其他 MCP 工具和 REST 接口。
+- 未认证请求 `/mcp` 应返回 401。检查 `WWW-Authenticate` 中的 `resource_metadata` 地址及 `/.well-known/oauth-authorization-server`，两处均应无需登录便返回 200 JSON。
+- 仅支持动态注册、`client_secret_post` 和授权码配合 PKCE S256。确认页 5 分钟有效，一次性授权码 90 秒有效。访问令牌最长 1 小时，刷新时替换旧访问令牌。刷新令牌固定，授权最长 30 天，并受注册凭据 90 天有效期限制。
+- 配置不匹配时检查 HTTPS、Host 和回调地址。Gemini 的可用地区、账号限制与界面名称请以 [Google 帮助](https://support.google.com/gemini/answer/17209137?hl=en) 为准。另见 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth?hl=zh-cn) 与 [MCP 授权规范](https://modelcontextprotocol.io/specification/latest/basic/authorization)。
 
 ### 1.2 8 个核心 MCP 工具
 
