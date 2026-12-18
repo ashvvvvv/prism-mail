@@ -759,6 +759,7 @@ export const useMailStore = defineStore('mail', {
         await this.fetchGroupedMailboxes()
         await this.fetchMails()
         await this.fetchCounts()
+        await this.refreshAuthMe()
         this.notify('邮箱已删除')
       } catch (err) {
         this.notify(err.message || '删除邮箱失败', 'error')

@@ -6,7 +6,7 @@ import {
   Plus, Search, X, Inbox, Star, Send, FileText, Trash2,
   ChevronRight, ShieldCheck, SlidersHorizontal, Globe,
   Check, MailPlus, RefreshCw, KeyRound,
-  PenLine, Sun, Moon, Settings, Timer, History, ArrowUpRight
+  PenLine, Sun, Moon, Settings, Timer, History, Users, MoreHorizontal, Copy
 } from 'lucide-vue-next'
 import { remainingInfo, formatExpiry } from '../utils/tempMailbox.js'
 
@@ -30,6 +30,33 @@ const accountLinks = computed(() =>
         { href: '/account#history', label: '历史临时邮箱' }
       ]
 )
+
+const rowMenu = ref(null)
+
+const openRowMenu = (event, mb) => {
+  const rect = event.currentTarget?.getBoundingClientRect?.()
+  const menuW = 164
+  const menuH = 220
+  const vw = window.innerWidth || 390
+  const vh = window.innerHeight || 844
+  const rawX = rect ? rect.right - menuW : 16
+  const rawY = rect ? rect.bottom + 4 : 120
+  rowMenu.value = {
+    mb,
+    x: Math.max(10, Math.min(rawX, vw - menuW - 10)),
+    y: Math.max(10, rawY + menuH > vh ? (rect ? rect.top - menuH - 4 : vh - menuH - 10) : rawY)
+  }
+}
+
+const closeRowMenu = () => {
+  rowMenu.value = null
+}
+
+const runRowAction = async (fn) => {
+  const mb = rowMenu.value?.mb
+  rowMenu.value = null
+  if (mb) await fn(mb)
+}
 
 const tempBadge = (mb) => (mb?.is_temp ? remainingInfo(mb.expires_at, store.nowTick) : null)
 
@@ -551,7 +578,7 @@ const saveMailboxSettings = async () => {
 </script>
 
 <template>
-  <aside class="flex-shrink-0 flex flex-col select-none pt-3.5 pb-safe-footer pl-3.5 pr-2.5">
+  <aside class="flex-shrink-0 flex flex-col select-none pt-3.5 pb-safe pl-3.5 pr-2.5">
     <!-- Brand & Quick Utility Icons -->
     <div class="flex items-center justify-between px-1.5 mb-3">
       <div class="flex items-center py-1">
@@ -624,7 +651,7 @@ const saveMailboxSettings = async () => {
               ? 'px-2.5 bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               : 'pm-btn-primary flex-1 px-3 justify-between shadow-sm'
           ]"
-          :title="`新建临时邮箱 (T) · 已用 ${store.tempUsage.active_count}/${store.tempUsage.quota}`"
+          :title="!store.isAdmin && store.tempUsage.quota ? `新建临时邮箱 (T) · 已用 ${store.tempUsage.active_count}/${store.tempUsage.quota}` : '新建临时邮箱 (T)'"
         >
           <span class="flex items-center gap-1.5">
             <Plus class="w-3.5 h-3.5 stroke-[2]" />
@@ -890,7 +917,7 @@ const saveMailboxSettings = async () => {
                   <button
                     v-if="mb.is_external"
                     @click.stop="handleSyncExternal(mb)"
-                    class="pm-touch-show pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
+                    class="pm-touch-hide pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
                     title="同步"
                   >
                     <RefreshCw :class="['w-2.5 h-2.5', { 'animate-spin': syncingMailboxIds.has(mb.id) }]" />
@@ -898,14 +925,14 @@ const saveMailboxSettings = async () => {
                   <button
                     v-if="mb.is_external"
                     @click.stop="store.openExternalModal(mb)"
-                    class="pm-touch-show pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
+                    class="pm-touch-hide pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
                     title="凭据设置"
                   >
                     <KeyRound class="w-2.5 h-2.5" />
                   </button>
                   <button
                     @click.stop="openMailboxSettings(mb)"
-                    class="pm-touch-show pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
+                    class="pm-touch-hide pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover/mb:opacity-100 transition"
                     title="所属分组设置"
                   >
                     <SlidersHorizontal class="w-2.5 h-2.5" />
@@ -913,7 +940,7 @@ const saveMailboxSettings = async () => {
                   <button
                     v-if="store.canDeleteMailbox(mb) && !mb.is_default"
                     @click.stop="handleDeleteMailbox(mb)"
-                    class="pm-touch-show pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--accent-rose)] opacity-0 group-hover/mb:opacity-100 transition"
+                    class="pm-touch-hide pm-mb-act p-0.5 text-[var(--text-muted)] hover:text-[var(--accent-rose)] opacity-0 group-hover/mb:opacity-100 transition"
                     title="删除"
                   >
                     <Trash2 class="w-2.5 h-2.5" />
@@ -947,6 +974,15 @@ const saveMailboxSettings = async () => {
                   >
                     {{ mb.unread_count }}
                   </span>
+                  <button
+                    type="button"
+                    @click.stop="openRowMenu($event, mb)"
+                    class="pm-touch-only w-7 h-7 -mr-1 items-center justify-center rounded-md text-[var(--text-muted)] active:bg-[var(--bg-active)] transition"
+                    title="更多操作"
+                    aria-label="更多操作"
+                  >
+                    <MoreHorizontal class="w-3.5 h-3.5" />
+                  </button>
                 </div>
                 <div
                   v-if="dragMode === 'mailbox' && mailboxDropTargetKey === `${grp.group_id}_${mb.id}` && mailboxDropPosition === 'after'"
@@ -983,48 +1019,68 @@ const saveMailboxSettings = async () => {
       </div>
     </div>
 
-    <!-- Identity & Account Entry -->
-    <div class="pt-2.5 mt-1 px-1 border-t border-[var(--border-hairline)] flex-shrink-0">
-      <div class="flex items-center gap-2.5 px-1.5">
-        <a
-          href="/account"
-          class="group/id flex items-center gap-2.5 min-w-0 flex-1 rounded-lg -ml-1 pl-1 pr-1.5 py-1 hover:bg-[var(--bg-hover)] transition"
-          :title="store.authMe?.email || store.authMe?.username || '账户'"
+    <!-- Compact Single-Row Identity & Account Entry -->
+    <div class="min-h-[40px] mt-1 py-1 px-0.5 border-t border-[var(--border-hairline)] flex items-center gap-1 flex-shrink-0">
+      <a
+        href="/account"
+        class="flex-1 min-w-0 h-[30px] px-1.5 rounded-[8px] hover:bg-[var(--bg-hover)] flex items-center gap-2 transition"
+        :title="`${store.identityLabel || '账户'}${store.authMe?.email ? ' · ' + store.authMe.email : ''}（前往账户）`"
+      >
+        <span class="pm-id-avatar" :class="{ 'is-admin': store.isAdmin }" aria-hidden="true">{{ identityInitial }}</span>
+        <span class="text-[12px] font-medium text-[var(--text-primary)] truncate min-w-0">
+          {{ store.identityLabel || '账户' }}
+        </span>
+        <span
+          v-if="store.authMe"
+          class="text-[10px] leading-none px-1.5 py-[2px] rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--text-muted)] flex-shrink-0"
         >
-          <span class="pm-id-avatar" :class="{ 'is-admin': store.isAdmin }">{{ identityInitial }}</span>
-          <span class="min-w-0 flex-1 leading-[1.25]">
-            <span class="block text-[12px] font-medium text-[var(--text-primary)] truncate">
-              {{ store.identityLabel || '账户' }}
-            </span>
-            <span class="block text-[10.5px] text-[var(--text-muted)] truncate">
-              {{ store.authMe ? (store.isAdmin ? '管理员' : '成员') : '单用户' }}<template v-if="store.canCreateTemp"> · 临时 <span class="tabular-nums">{{ store.tempUsage.active_count }}/{{ store.tempUsage.quota }}</span></template>
-            </span>
-          </span>
-          <ArrowUpRight class="w-3 h-3 text-[var(--text-faint)] group-hover/id:text-[var(--text-secondary)] transition flex-shrink-0" />
-        </a>
-        <button
-          type="button"
-          @click="store.isMobileNavOpen = false; store.isSettingsOpen = true"
-          class="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition flex-shrink-0"
-          title="设置 (⌘,)"
-        >
-          <Settings class="w-3.5 h-3.5" />
-        </button>
-      </div>
-      <div class="flex items-center gap-3 px-2 pt-1.5 text-[11px]">
-        <a
-          v-for="link in accountLinks"
-          :key="link.href"
-          :href="link.href"
-          class="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-        >
-          <History v-if="link.href.endsWith('#history')" class="w-3 h-3" />
-          <span>{{ link.label }}</span>
-        </a>
-      </div>
+          {{ store.isAdmin ? '管理员' : '成员' }}
+        </span>
+      </a>
+      <a
+        v-if="store.authMe"
+        :href="store.isAdmin ? '/account#members' : '/account#history'"
+        class="w-7 h-7 rounded-[7px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition flex-shrink-0"
+        :title="store.isAdmin ? '成员管理' : '历史临时邮箱'"
+        :aria-label="store.isAdmin ? '成员管理' : '历史临时邮箱'"
+      >
+        <Users v-if="store.isAdmin" class="w-3.5 h-3.5" />
+        <History v-else class="w-3.5 h-3.5" />
+      </a>
     </div>
 
     <Teleport to="body">
+      <!-- Touch Mailbox Row Action Menu -->
+      <div v-if="rowMenu" class="fixed inset-0 z-[65]" @click="closeRowMenu" @contextmenu.prevent="closeRowMenu">
+        <div
+          class="pm-modal fixed w-[164px] rounded-xl p-1 text-[12.5px] shadow-xl border border-[var(--border-hairline)]"
+          :style="{ left: rowMenu.x + 'px', top: rowMenu.y + 'px' }"
+          @click.stop
+        >
+          <button type="button" @click="runRowAction((m) => store.copyAddress(m.address))" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <Copy class="w-3.5 h-3.5 text-[var(--text-muted)]" /><span>复制地址</span>
+          </button>
+          <button v-if="rowMenu.mb.is_temp" type="button" @click="runRowAction(handleRenew)" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <RefreshCw class="w-3.5 h-3.5 text-[var(--text-muted)]" /><span>续期</span>
+          </button>
+          <button v-if="rowMenu.mb.is_external" type="button" @click="runRowAction(handleSyncExternal)" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <RefreshCw class="w-3.5 h-3.5 text-[var(--text-muted)]" /><span>立即同步</span>
+          </button>
+          <button v-if="rowMenu.mb.is_external" type="button" @click="runRowAction((m) => store.openExternalModal(m))" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <KeyRound class="w-3.5 h-3.5 text-[var(--text-muted)]" /><span>凭据设置</span>
+          </button>
+          <button type="button" @click="runRowAction(openMailboxSettings)" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <SlidersHorizontal class="w-3.5 h-3.5 text-[var(--text-muted)]" /><span>所属分组</span>
+          </button>
+          <template v-if="store.canDeleteMailbox(rowMenu.mb) && !rowMenu.mb.is_default">
+            <div class="my-1 border-t border-[var(--border-hairline)]" />
+            <button type="button" @click="runRowAction(handleDeleteMailbox)" class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-[var(--accent-rose)] hover:bg-[var(--bg-hover)]">
+              <Trash2 class="w-3.5 h-3.5" /><span>删除邮箱</span>
+            </button>
+          </template>
+        </div>
+      </div>
+
       <!-- Micro Modal 1: Create Group -->
       <Transition name="fade-scale">
         <div

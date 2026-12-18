@@ -384,9 +384,26 @@ body {
   opacity: 0;
 }
 
+.ed-touch-only {
+  display: none;
+}
+
 @media (hover: none) {
   .ed-touch-show {
     opacity: 0.78 !important;
+  }
+
+  .ed-touch-hide {
+    display: none !important;
+  }
+
+  .ed-touch-only {
+    display: inline-flex;
+  }
+
+  .ed-mb-row {
+    min-height: 34px;
+    height: auto;
   }
 }
 

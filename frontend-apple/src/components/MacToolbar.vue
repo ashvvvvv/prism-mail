@@ -15,7 +15,9 @@ import {
   RotateCw,
   Sun,
   Moon,
-  Settings
+  Settings,
+  Timer,
+  Plus
 } from 'lucide-vue-next'
 
 const emit = defineEmits(['reply'])
@@ -93,6 +95,7 @@ const clearScopeFilter = () => {
 }
 
 const activeMail = computed(() => store.selectedMailDetail || store.selectedMail)
+const showMobileTempSplit = computed(() => store.canCreateTemp && !store.selectedMail)
 
 const handleToggleStar = () => {
   if (!activeMail.value) return
@@ -127,7 +130,7 @@ defineExpose({
 <template>
   <header class="mac-toolbar-vibrancy h-[52px] px-3 sm:px-3.5 flex items-center justify-between gap-2 sm:gap-3 flex-shrink-0 z-30 select-none">
     <!-- Left: Interactive macOS Traffic Lights + Sidebar & Sync Controls -->
-    <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+    <div class="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
       <!-- Authentic macOS 3 Traffic Light Dots (Desktop) -->
       <div class="hidden lg:flex items-center gap-[8px] pl-1 pr-0.5 group/lights flex-shrink-0">
         <button
@@ -196,20 +199,20 @@ defineExpose({
       <div class="h-4 w-[1px] bg-[var(--separator)] hidden sm:block flex-shrink-0" />
 
       <!-- Center-Left: Folder Title & Subtitle + macOS Segmented Control -->
-      <div :class="['items-center gap-3 min-w-0', store.selectedMail ? 'hidden lg:flex' : 'flex']">
-        <div class="min-w-0 leading-tight">
+      <div :class="['items-center gap-3 min-w-0 flex-1', store.selectedMail ? 'hidden lg:flex' : 'flex']">
+        <div class="min-w-0 flex-1 leading-tight">
           <div class="flex items-center gap-1.5 min-w-0">
-            <h1 class="text-[14px] lg:text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--label-primary)] truncate">
+            <h1 class="text-[14px] lg:text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--label-primary)] whitespace-nowrap flex-shrink-0">
               {{ folderTitle }}
             </h1>
             <button
               v-if="store.scopeLabel"
               type="button"
               @click="clearScopeFilter"
-              class="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md bg-[var(--fill-active-subtle)] text-[var(--apple-blue)] text-[10.5px] font-medium max-w-[110px] sm:max-w-[140px] truncate hover:opacity-85 transition flex-shrink-0"
+              class="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md bg-[var(--fill-active-subtle)] text-[var(--apple-blue)] text-[10.5px] font-medium min-w-0 max-w-[104px] sm:max-w-[140px] hover:opacity-85 transition"
               title="点击清除邮箱/分组筛选"
             >
-              <span class="truncate">{{ store.scopeLabel }}</span>
+              <span class="truncate min-w-0">{{ store.scopeLabel }}</span>
               <X class="w-2.5 h-2.5 flex-shrink-0" />
             </button>
           </div>
@@ -257,16 +260,52 @@ defineExpose({
 
     <!-- Right: Grouped macOS Toolbar Buttons + Spotlight Search + Edition Switcher -->
     <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-      <!-- Compose Button Capsule -->
-      <div v-if="store.canSend" class="mac-toolbar-group flex items-center p-[2px]">
+      <!-- Compose / Mobile Quick Temp-Mailbox Capsule -->
+      <div
+        v-if="store.canSend"
+        :class="[
+          'mac-toolbar-group flex items-center p-[2px] flex-shrink-0',
+          showMobileTempSplit ? 'divide-x divide-[var(--separator-subtle)] lg:divide-x-0' : ''
+        ]"
+      >
         <button
           type="button"
           @click="store.openCompose()"
-          class="h-[26px] px-2.5 rounded-[7px] mac-toolbar-icon-btn flex items-center gap-1.5 text-[12px] font-medium"
+          :class="[
+            'h-[26px] px-2 sm:px-2.5 mac-toolbar-icon-btn flex items-center gap-1.5 text-[12px] font-medium',
+            showMobileTempSplit ? 'rounded-l-[7px] lg:rounded-[7px]' : 'rounded-[7px]'
+          ]"
           title="撰写新邮件 (快捷键 C)"
         >
           <SquarePen class="w-[14.5px] h-[14.5px] stroke-[1.75] text-[var(--apple-blue)]" />
           <span class="hidden xl:inline">写邮件</span>
+        </button>
+        <button
+          v-if="showMobileTempSplit"
+          type="button"
+          @click="store.openTempModal()"
+          class="lg:hidden h-[26px] w-[30px] rounded-r-[7px] mac-toolbar-icon-btn flex items-center justify-center"
+          title="新建临时邮箱 (快捷键 T)"
+          aria-label="新建临时邮箱"
+        >
+          <Timer class="w-[14.5px] h-[14.5px] stroke-[1.75] text-[var(--apple-blue)]" />
+        </button>
+      </div>
+      <div
+        v-else-if="store.canCreateTemp"
+        :class="[
+          'mac-toolbar-group items-center p-[2px] flex-shrink-0',
+          store.selectedMail ? 'hidden lg:flex' : 'flex'
+        ]"
+      >
+        <button
+          type="button"
+          @click="store.openTempModal()"
+          class="h-[26px] px-2 sm:px-2.5 rounded-[7px] mac-toolbar-icon-btn flex items-center gap-1 text-[11.5px] sm:text-[12px] font-medium text-[var(--apple-blue)]"
+          title="新建临时邮箱 (快捷键 T)"
+        >
+          <Plus class="w-[14px] h-[14px] stroke-[2] flex-shrink-0" />
+          <span class="whitespace-nowrap">临时邮箱</span>
         </button>
       </div>
 

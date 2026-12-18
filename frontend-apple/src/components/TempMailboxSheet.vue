@@ -234,7 +234,7 @@ const createAnother = async () => {
                 {{ created ? '临时邮箱已就绪' : '新建临时邮箱' }}
               </h2>
               <p class="text-[12px] text-[var(--label-secondary)] leading-[1.4] mt-0.5">
-                {{ created ? '新地址已在边栏选中，收到的邮件会出现在这里。' : '用于注册与验证的一次性地址，到期后自动回收。' }}
+                {{ created ? '新地址已在边栏选中，收到的邮件会出现在这里。' : '用于注册与验证，到期自动回收。' }}
               </p>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
@@ -404,7 +404,7 @@ const createAnother = async () => {
                     <span class="temp-row-label">有效期</span>
                     <span class="text-[11.5px] text-[var(--label-secondary)] tabular-nums">最长 {{ formatTtl(maxHours) }}</span>
                   </div>
-                  <div class="mac-segmented w-full h-[28px]" role="radiogroup" aria-label="有效期">
+                  <div class="mac-segmented inline-flex w-full h-[28px]" role="radiogroup" aria-label="有效期">
                     <button
                       v-for="p in presets"
                       :key="p.hours"

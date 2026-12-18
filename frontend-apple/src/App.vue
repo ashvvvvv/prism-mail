@@ -139,6 +139,10 @@ const handleGlobalKeydown = (e) => {
     if (!store.canSend) return
     e.preventDefault()
     store.openCompose()
+  } else if (key === 't') {
+    if (!store.canCreateTemp) return
+    e.preventDefault()
+    store.openTempModal()
   } else if (key === 'j' || e.key === 'ArrowDown') {
     e.preventDefault()
     store.selectAdjacentMail(1)

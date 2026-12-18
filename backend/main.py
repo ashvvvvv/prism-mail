@@ -5563,7 +5563,7 @@ def mount_spa_edition(url_prefix: str, dist_dir: str):
         return RedirectResponse(url=f"/{_prefix}/", status_code=302)
 
     def _serve_root(_root: str = real_dist):
-        return FileResponse(os.path.join(_root, "index.html"))
+        return FileResponse(os.path.join(_root, "index.html"), headers={"Cache-Control": "no-cache"})
 
     def _serve_sub(sub_path: str, _root: str = real_dist, _norm_root: str = norm_dist):
         raw_rel = sub_path.lstrip("/\\")
@@ -5575,7 +5575,7 @@ def mount_spa_edition(url_prefix: str, dist_dir: str):
             raise HTTPException(status_code=404, detail="Not found")
         if os.path.isfile(candidate):
             return FileResponse(candidate)
-        return FileResponse(os.path.join(_root, "index.html"))
+        return FileResponse(os.path.join(_root, "index.html"), headers={"Cache-Control": "no-cache"})
 
     app.add_api_route(f"/{url_prefix}", _redirect_slash, methods=["GET"], include_in_schema=False)
     app.add_api_route(f"/{url_prefix}/", _serve_root, methods=["GET"], include_in_schema=False)

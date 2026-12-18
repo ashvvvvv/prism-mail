@@ -303,11 +303,11 @@ defineExpose({
                 <div class="w-7 h-7 rounded-[8px] bg-[var(--apple-blue)] text-white flex items-center justify-center shadow-[0_2px_6px_rgba(0,122,255,0.3)] flex-shrink-0">
                   <KeyRound class="w-3.5 h-3.5 stroke-[2]" />
                 </div>
-                <div class="flex items-center flex-wrap gap-x-1.5 text-left">
-                  <span class="text-[13px] font-medium text-[var(--label-primary)]">
-                    来自邮件的验证码：<span class="font-mono font-semibold text-[14.5px] tracking-[0.06em] text-[var(--apple-blue)] tabular-nums">{{ extractedCode }}</span>
+                <div class="flex items-center flex-wrap gap-x-1.5 text-left min-w-0">
+                  <span class="text-[13px] font-medium text-[var(--label-primary)] whitespace-nowrap">
+                    <span class="hidden sm:inline">来自邮件的</span>验证码：<span class="font-mono font-semibold text-[14.5px] tracking-[0.06em] text-[var(--apple-blue)] tabular-nums">{{ extractedCode }}</span>
                   </span>
-                  <span class="text-[12.5px] text-[var(--apple-blue)] font-medium">
+                  <span class="hidden sm:inline text-[12.5px] text-[var(--apple-blue)] font-medium">
                     · {{ copiedCode ? '已拷贝至剪贴板' : '点击拷贝' }}
                   </span>
                 </div>

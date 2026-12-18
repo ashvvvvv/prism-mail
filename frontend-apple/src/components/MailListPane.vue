@@ -163,7 +163,7 @@ const shouldHideBottomDivider = (idx) => {
           </button>
         </div>
 
-        <div class="md:hidden mac-segmented h-[32px] w-[96px] flex-shrink-0">
+        <div class="mac-segmented inline-flex md:hidden h-[32px] w-[96px] flex-shrink-0">
           <div
             class="mac-segmented-thumb absolute top-[2px] bottom-[2px] left-[2px] w-[45px] pointer-events-none"
             :style="{
@@ -220,7 +220,10 @@ const shouldHideBottomDivider = (idx) => {
     <TempContextStrip />
 
     <!-- Bulk Quick Actions Bar (Desktop & Mobile) -->
-    <div class="px-3.5 py-1.5 mac-hairline-b bg-[var(--bg-list)] flex items-center justify-between gap-2 text-[11.5px]">
+    <div
+      v-if="store.displayedMails.length > 0"
+      class="px-3.5 py-1.5 mac-hairline-b bg-[var(--bg-list)] flex items-center justify-between gap-2 text-[11.5px]"
+    >
       <span class="text-[var(--label-secondary)] tabular-nums truncate">
         {{ store.streamUnreadOnly ? `未读 ${store.displayedMails.length} 封` : `共 ${store.totalMails} 封` }}
       </span>

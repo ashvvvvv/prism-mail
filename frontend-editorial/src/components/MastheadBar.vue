@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useMailStore } from '../stores/mail'
 import PrismWordmark from './PrismWordmark.vue'
 import {
-  Search, MailPlus, Globe, PenLine, Sun, Moon, Settings, Menu, Plus
+  Search, MailPlus, Globe, PenLine, Sun, Moon, Settings, Menu, Plus, Timer
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -101,6 +101,17 @@ const inboxTotal = computed(() => {
       >
         <Settings class="w-3 h-3 text-[var(--ink-muted)]" />
         <span class="hidden sm:inline">设置</span>
+      </button>
+
+      <button
+        v-if="store.canSend && store.canCreateTemp"
+        type="button"
+        @click="store.openTempModal()"
+        class="lg:hidden h-7 w-7 ed-btn-outline flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--accent-vermilion)]"
+        title="新建临时邮箱"
+        aria-label="新建临时邮箱"
+      >
+        <Timer class="w-3.5 h-3.5 stroke-[1.75]" />
       </button>
 
       <button

@@ -303,13 +303,12 @@ body {
   border: 0.5px solid var(--separator);
 }
 
-/* Segmented Control */
+/* Segmented Control (display set via utility classes so responsive hidden/md:inline-flex works) */
 .mac-segmented {
   background-color: var(--seg-track);
   padding: 2px;
   border-radius: 8px;
   position: relative;
-  display: inline-flex;
   align-items: center;
 }
 
@@ -421,6 +420,10 @@ body {
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-safe-bar {
+  padding-bottom: calc(0.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 .pb-safe-compact {
@@ -548,9 +551,29 @@ html[data-theme="cupertino-dark"] {
   color: #ffffff;
 }
 
+.mac-touch-only {
+  display: none;
+}
+
 @media (hover: none) {
   .mac-touch-show {
     opacity: 0.78 !important;
+  }
+
+  .mac-touch-only {
+    display: inline-flex !important;
+  }
+
+  .mac-touch-hide {
+    display: none !important;
+  }
+
+  .mac-mb-row {
+    min-height: 34px;
+  }
+
+  .mac-menu-item {
+    min-height: 32px;
   }
 }
 

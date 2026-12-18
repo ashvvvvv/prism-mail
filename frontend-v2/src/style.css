@@ -137,14 +137,14 @@ span.pm-ttl-badge:not(.hidden) {
 }
 
 .pm-id-avatar {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11.5px;
+  font-size: 10px;
   font-weight: 600;
   line-height: 1;
   color: var(--text-primary);
@@ -337,9 +337,26 @@ span.pm-ttl-badge:not(.hidden) {
   opacity: 0;
 }
 
+.pm-touch-only {
+  display: none;
+}
+
 @media (hover: none) {
   .pm-touch-show {
     opacity: 0.78 !important;
+  }
+
+  .pm-touch-hide {
+    display: none !important;
+  }
+
+  .pm-touch-only {
+    display: inline-flex;
+  }
+
+  .pm-mb-row {
+    min-height: 34px;
+    height: auto;
   }
 }
 

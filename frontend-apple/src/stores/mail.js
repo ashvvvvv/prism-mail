@@ -736,8 +736,11 @@ export const useMailStore = defineStore('mail', {
           this.selectedDomainId = null
           this.selectedMailboxId = null
         }
-        await this.fetchDomains()
-        await this.fetchGroupedMailboxes()
+        await Promise.all([
+          this.fetchDomains(),
+          this.fetchGroupedMailboxes(),
+          this.refreshAuthMe()
+        ])
         await this.fetchMails()
         await this.fetchCounts()
         this.notify('域名已移除')
@@ -772,8 +775,11 @@ export const useMailStore = defineStore('mail', {
         if (this.selectedMailboxId === mailboxId) {
           this.selectedMailboxId = null
         }
-        await this.fetchDomains()
-        await this.fetchGroupedMailboxes()
+        await Promise.all([
+          this.fetchDomains(),
+          this.fetchGroupedMailboxes(),
+          this.refreshAuthMe()
+        ])
         await this.fetchMails()
         await this.fetchCounts()
         this.notify('邮箱已删除')

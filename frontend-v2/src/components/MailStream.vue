@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { useMailStore } from '../stores/mail'
-import { Search, X, RotateCw, Inbox, Paperclip, Star, Menu, PenLine, CheckCheck, Trash2 } from 'lucide-vue-next'
+import { Search, X, RotateCw, Inbox, Paperclip, Star, Menu, PenLine, CheckCheck, Trash2, Timer } from 'lucide-vue-next'
 import TempContextStrip from './TempContextStrip.vue'
 
 const store = useMailStore()
@@ -137,7 +137,7 @@ defineExpose({
           <button
             v-if="store.scopeLabel"
             @click="clearScopeFilter"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-pill)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[11px] font-mono truncate max-w-[130px] sm:max-w-[150px] transition"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-pill)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[11px] font-mono min-w-0 max-w-[110px] sm:max-w-[150px] transition"
             title="清除筛选"
           >
             <span class="truncate">{{ store.scopeLabel }}</span>
@@ -181,6 +181,17 @@ defineExpose({
           </button>
 
           <button
+            v-if="store.canCreateTemp"
+            type="button"
+            @click="store.openTempModal()"
+            class="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition"
+            title="新建临时邮箱"
+            aria-label="新建临时邮箱"
+          >
+            <Timer class="w-3.5 h-3.5" />
+          </button>
+
+          <button
             v-if="store.canSend"
             @click="store.openCompose()"
             class="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition"
@@ -212,7 +223,10 @@ defineExpose({
       </div>
 
       <!-- Bulk Quick Actions Strip -->
-      <div class="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+      <div
+        v-if="(store.streamUnreadOnly ? store.displayedMails.length : store.totalMails) > 0"
+        class="flex items-center justify-between gap-2 pt-0.5 text-[11px]"
+      >
         <span class="text-[var(--text-muted)] font-mono tabular-nums truncate">
           {{ store.streamUnreadOnly ? `未读 ${store.displayedMails.length} 封` : `共 ${store.totalMails} 封` }}
         </span>
