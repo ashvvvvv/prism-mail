@@ -258,7 +258,7 @@ defineExpose({
     <!-- Right: Grouped macOS Toolbar Buttons + Spotlight Search + Edition Switcher -->
     <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
       <!-- Compose Button Capsule -->
-      <div class="mac-toolbar-group flex items-center p-[2px]">
+      <div v-if="store.canSend" class="mac-toolbar-group flex items-center p-[2px]">
         <button
           type="button"
           @click="store.openCompose()"
@@ -275,9 +275,9 @@ defineExpose({
         <button
           type="button"
           @click="handleReplyClick"
-          :disabled="!store.selectedMailDetail"
+          :disabled="!store.selectedMailDetail || !store.canSend"
           class="h-[26px] w-[31px] rounded-l-[7px] mac-toolbar-icon-btn flex items-center justify-center disabled:opacity-35"
-          title="回复此邮件 (快捷键 R)"
+          :title="store.canSend ? '回复此邮件 (快捷键 R)' : '当前账户未开通发信权限'"
         >
           <Reply class="w-[14.5px] h-[14.5px] stroke-[1.75]" />
         </button>
@@ -307,6 +307,7 @@ defineExpose({
       <!-- Integration & Appearance Group (External Mail | Domains | Light/Dark) -->
       <div class="mac-toolbar-group hidden sm:flex items-center p-[2px] divide-x divide-[var(--separator-subtle)]">
         <button
+          v-if="store.capabilities.can_add_external"
           type="button"
           @click="store.openExternalModal()"
           class="h-[26px] w-[31px] rounded-l-[7px] mac-toolbar-icon-btn flex items-center justify-center"
@@ -315,9 +316,13 @@ defineExpose({
           <MailPlus class="w-[14.5px] h-[14.5px] stroke-[1.75]" />
         </button>
         <button
+          v-if="store.capabilities.can_manage_domains"
           type="button"
           @click="store.isDomainModalOpen = true"
-          class="h-[26px] w-[31px] mac-toolbar-icon-btn flex items-center justify-center"
+          :class="[
+            'h-[26px] w-[31px] mac-toolbar-icon-btn flex items-center justify-center',
+            store.capabilities.can_add_external ? '' : 'rounded-l-[7px]'
+          ]"
           title="域名管理"
         >
           <Globe class="w-[14.5px] h-[14.5px] stroke-[1.75]" />
@@ -325,7 +330,10 @@ defineExpose({
         <button
           type="button"
           @click="store.toggleTheme()"
-          class="h-[26px] w-[31px] rounded-r-[7px] mac-toolbar-icon-btn flex items-center justify-center"
+          :class="[
+            'h-[26px] w-[31px] mac-toolbar-icon-btn flex items-center justify-center',
+            store.capabilities.can_add_external || store.capabilities.can_manage_domains ? 'rounded-r-[7px]' : 'rounded-[7px]'
+          ]"
           :title="store.theme === 'cupertino-light' ? '切换为深色外观' : '切换为浅色外观'"
         >
           <Moon v-if="store.theme === 'cupertino-light'" class="w-[14px] h-[14px] stroke-[1.75]" />

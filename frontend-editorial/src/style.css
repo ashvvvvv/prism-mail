@@ -38,6 +38,7 @@ html[data-theme="paper"] {
   --accent-forest-border: rgba(31, 94, 69, 0.32);
 
   --accent-ochre: #9E6919;
+  --accent-ochre-soft: rgba(158, 105, 25, 0.075);
 
   --btn-ink-bg: #171614;
   --btn-ink-hover: #2E2C28;
@@ -77,6 +78,7 @@ html[data-theme="espresso"] {
   --accent-forest-border: rgba(76, 169, 130, 0.36);
 
   --accent-ochre: #D99B38;
+  --accent-ochre-soft: rgba(217, 155, 56, 0.09);
 
   --btn-ink-bg: #EDE8DF;
   --btn-ink-hover: #FFFFFF;
@@ -122,13 +124,55 @@ body {
   background: var(--ink-muted);
 }
 
-/* Editorial Section Rubric & Tracked Monospace */
+/* Editorial Section Rubric: a quiet serif label, sentence case, no tracking */
 .ed-rubric {
+  font-family: "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  color: var(--ink-muted);
+}
+
+/* Temp mailbox remaining-time marginalia */
+.ed-ttl {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.ed-ttl--urgent {
+  color: var(--accent-ochre);
+  font-weight: 600;
+}
+
+/* Quiet inline text link used in bylines & context strips */
+.ed-link {
+  color: var(--ink-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-medium);
+  text-underline-offset: 3px;
+  transition: color 140ms ease, text-decoration-color 140ms ease;
+}
+
+.ed-link:hover {
+  color: var(--accent-vermilion);
+  text-decoration-color: var(--accent-vermilion-border);
+}
+
+/* Temp mailbox context strip: marginal note with a single ink rule at left */
+.ed-temp-strip {
+  background-color: var(--bg-subtle);
+  box-shadow: inset 2px 0 0 var(--rule-medium);
+}
+
+.ed-temp-strip.is-urgent {
+  background-color: var(--accent-ochre-soft);
+  box-shadow: inset 2px 0 0 var(--accent-ochre);
 }
 
 /* Classic Print Double Rule */

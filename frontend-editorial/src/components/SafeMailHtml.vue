@@ -77,10 +77,11 @@ const sanitizeEmailFragment = (rawHtml) => {
       FORBID_TAGS,
       FORBID_ATTR,
       ALLOW_UNKNOWN_PROTOCOLS: false,
-      FORCE_BODY: true
+      FORCE_BODY: true,
+      // Hand back a parsed DocumentFragment directly: no HTML string ever touches a DOM sink.
+      RETURN_DOM_FRAGMENT: true
     })
-    const tpl = document.createElement('template')
-    tpl.innerHTML = clean
+    const tpl = { content: clean instanceof DocumentFragment ? clean : emptyFrag }
 
     tpl.content.querySelectorAll('a, area').forEach((node) => {
       const href = (node.getAttribute('href') || '').trim()

@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { useMailStore } from '../stores/mail'
 import { Search, X, RotateCw, Inbox, Paperclip, Star, Menu, PenLine, CheckCheck, Trash2 } from 'lucide-vue-next'
+import TempContextStrip from './TempContextStrip.vue'
 
 const store = useMailStore()
 const searchInputRef = ref(null)
@@ -180,6 +181,7 @@ defineExpose({
           </button>
 
           <button
+            v-if="store.canSend"
             @click="store.openCompose()"
             class="lg:hidden p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition"
             title="撰写邮件"
@@ -238,6 +240,8 @@ defineExpose({
         </div>
       </div>
     </div>
+
+    <TempContextStrip />
 
     <!-- Stream Rows -->
     <div class="flex-1 overflow-y-auto pb-safe">

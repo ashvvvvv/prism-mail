@@ -1,7 +1,8 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useMailStore } from '../stores/mail'
 import PrismWordmark from './PrismWordmark.vue'
+import { remainingInfo } from '../utils/tempMailbox.js'
 import {
   Plus,
   X,
@@ -17,7 +18,9 @@ import {
   RefreshCw,
   KeyRound,
   Search,
-  Settings
+  Settings,
+  TimerReset,
+  Copy
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -98,8 +101,114 @@ const formatMailboxLabel = (mb) => {
     const hasCustomName = mb.name && mb.name !== mb.prefix && mb.name !== mb.address
     return hasCustomName ? `${mb.address} · ${mb.name}` : mb.address
   }
+  if (mb.is_temp && mb.name && mb.name !== mb.prefix) {
+    // Temp prefixes are random: lead with the note so it survives truncation
+    return `${mb.name} · ${mb.prefix}`
+  }
   return mb.name && mb.name !== mb.prefix ? `${mb.prefix} · ${mb.name}` : mb.prefix
 }
+
+// ---------- Capabilities, identity & temp lifecycle ----------
+const caps = computed(() => store.capabilities || {})
+
+const tempInfo = (mb) => (mb?.is_temp ? remainingInfo(mb.expires_at, store.nowTick) : null)
+
+const grantForDomain = (domainId) => store.tempGrants.find(g => g.domain_id === domainId) || null
+
+/** What the group header "+" does for this user: 'external' | 'mailbox' | 'temp' | null */
+const groupAddAction = (grp) => {
+  if (!grp.domain_id) return null
+  if (grp.is_external) return caps.value.can_add_external ? 'external' : null
+  if (caps.value.can_create_permanent_mailbox) return 'mailbox'
+  if (store.canCreateTemp && grantForDomain(grp.domain_id)) return 'temp'
+  return null
+}
+
+const groupAddTitle = (grp) => {
+  const action = groupAddAction(grp)
+  if (action === 'external') return '接入外部邮箱'
+  if (action === 'temp') return '在此域名下新建临时邮箱'
+  return '在此域名下开通新邮箱'
+}
+
+const handleGroupAdd = (grp) => {
+  const action = groupAddAction(grp)
+  if (action === 'external') store.openExternalModal()
+  else if (action === 'mailbox') openAddMailboxModal(grp.domain_id)
+  else if (action === 'temp') store.openTempModal({ domain_id: grp.domain_id })
+}
+
+const canShowHeaderPlus = computed(() => store.groupingMode === 'tags' || caps.value.can_manage_domains)
+
+const roleLabel = computed(() => (store.isAdmin ? '管理员' : '成员'))
+const identityName = computed(() => store.identityLabel || store.authMe?.email || '当前账户')
+const identityInitial = computed(() => {
+  const s = String(identityName.value || '').trim()
+  return s ? s.charAt(0).toUpperCase() : '·'
+})
+const identityLinks = computed(() =>
+  store.isAdmin
+    ? [
+        { label: '成员管理', href: '/account#members' },
+        { label: '账户', href: '/account' }
+      ]
+    : [
+        { label: '账户', href: '/account' },
+        { label: '历史临时邮箱', href: '/account#history' }
+      ]
+)
+
+const tempQuotaText = computed(() => {
+  const quota = Number(store.tempUsage?.quota) || 0
+  const used = Number(store.tempUsage?.active_count) || 0
+  return quota ? `${used}/${quota}` : ''
+})
+
+const handleRenewMailbox = async (mb) => {
+  if (!mb?.is_temp || store.renewingMailboxId) return
+  try {
+    await store.renewTempMailbox(mb.id)
+  } catch {}
+}
+
+// ---------- Native-style mailbox context menu ----------
+const ctxMenu = ref(null) // { x, y, mb }
+
+const openMailboxMenu = (evt, mb) => {
+  evt.preventDefault()
+  const w = 208
+  const h = 190
+  const x = Math.max(8, Math.min(evt.clientX, window.innerWidth - w - 8))
+  const y = Math.max(8, Math.min(evt.clientY, window.innerHeight - h - 8))
+  ctxMenu.value = { x, y, mb }
+}
+
+const closeMailboxMenu = () => {
+  ctxMenu.value = null
+}
+
+const runMenu = (fn) => {
+  const mb = ctxMenu.value?.mb
+  closeMailboxMenu()
+  if (mb) fn(mb)
+}
+
+const onMenuKeydown = (e) => {
+  if (e.key === 'Escape' && ctxMenu.value) {
+    e.preventDefault()
+    closeMailboxMenu()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onMenuKeydown)
+  window.addEventListener('resize', closeMailboxMenu)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onMenuKeydown)
+  window.removeEventListener('resize', closeMailboxMenu)
+})
 
 const handleSyncExternal = async (mb) => {
   if (syncingMailboxIds.value.has(mb.id)) return
@@ -587,6 +696,27 @@ const saveMailboxSettings = async () => {
             </span>
           </button>
         </nav>
+
+        <!-- Restrained temp mailbox entry -->
+        <button
+          v-if="store.canCreateTemp"
+          type="button"
+          @click="store.openTempModal()"
+          class="w-full h-[30px] px-2.5 rounded-[8px] text-[13px] flex items-center justify-between gap-2 text-[var(--apple-blue)] hover:bg-[var(--fill-hover)] transition-colors"
+          title="新建一个到期自动回收的临时邮箱"
+        >
+          <span class="flex items-center gap-2.5 min-w-0">
+            <Plus class="w-[15.5px] h-[15.5px] stroke-[2] flex-shrink-0" />
+            <span class="truncate font-medium">临时邮箱</span>
+          </span>
+          <span
+            v-if="tempQuotaText"
+            class="text-[11.5px] tabular-nums text-[var(--label-tertiary)] flex-shrink-0"
+            title="活跃临时邮箱 / 配额"
+          >
+            {{ tempQuotaText }}
+          </span>
+        </button>
       </div>
 
       <!-- Section 2: 智能信箱 · 分组 / 域名 (Groups / Domains Tree) -->
@@ -622,6 +752,7 @@ const saveMailboxSettings = async () => {
 
           <div class="flex items-center gap-0.5">
             <button
+              v-if="caps.can_add_external"
               type="button"
               @click="store.openExternalModal()"
               class="px-1.5 py-0.5 rounded-[5px] text-[11px] font-medium text-[var(--apple-blue)] hover:bg-[var(--fill-active-subtle)] transition"
@@ -630,6 +761,7 @@ const saveMailboxSettings = async () => {
               + 外部
             </button>
             <button
+              v-if="canShowHeaderPlus"
               type="button"
               @click="store.groupingMode === 'tags' ? openNewLabelModal(false) : (store.isDomainModalOpen = true, store.isMobileNavOpen = false)"
               class="w-[22px] h-[22px] rounded-[5px] flex items-center justify-center text-[var(--label-secondary)] hover:text-[var(--label-primary)] hover:bg-[var(--fill-hover)] transition"
@@ -708,7 +840,7 @@ const saveMailboxSettings = async () => {
 
               <div class="flex items-center gap-0.5 flex-shrink-0">
                 <button
-                  v-if="grp.domain_id && !grp.is_external"
+                  v-if="grp.domain_id && !grp.is_external && caps.can_manage_domains"
                   type="button"
                   @click.stop="openDomainDns(grp.domain_id)"
                   :class="[
@@ -721,14 +853,15 @@ const saveMailboxSettings = async () => {
                 </button>
 
                 <button
-                  v-if="grp.domain_id"
+                  v-if="groupAddAction(grp)"
                   type="button"
-                  @click.stop="grp.is_external ? store.openExternalModal() : openAddMailboxModal(grp.domain_id)"
+                  @click.stop="handleGroupAdd(grp)"
                   :class="[
                     'p-0.5 rounded opacity-0 group-hover/hdr:opacity-100 mac-touch-show transition',
                     isGroupSelected(grp) ? 'text-white/85 hover:text-white' : 'text-[var(--label-secondary)] hover:text-[var(--apple-blue)]'
                   ]"
-                  :title="grp.is_external ? '接入外部邮箱' : '在此域名下开通新邮箱'"
+                  :title="groupAddTitle(grp)"
+                >
                 >
                   <Plus class="w-3.5 h-3.5" />
                 </button>
@@ -774,6 +907,7 @@ const saveMailboxSettings = async () => {
                 @drop="handleMailboxDrop($event, mb, grp)"
                 @dragend="resetDragState"
                 @click.stop="handleSelectMailbox(mb)"
+                @contextmenu="openMailboxMenu($event, mb)"
                 :class="[
                   'relative h-[28px] px-2 rounded-[7px] flex items-center justify-between text-[12px] cursor-pointer transition-colors group/mb',
                   store.selectedMailboxId === mb.id
@@ -803,6 +937,19 @@ const saveMailboxSettings = async () => {
                 </div>
 
                 <div class="flex items-center gap-0.5 flex-shrink-0">
+                  <button
+                    v-if="mb.is_temp"
+                    type="button"
+                    @click.stop="handleRenewMailbox(mb)"
+                    :disabled="store.renewingMailboxId === mb.id"
+                    :class="[
+                      'p-0.5 rounded opacity-0 group-hover/mb:opacity-100 mac-touch-show transition',
+                      store.selectedMailboxId === mb.id ? 'text-white/85 hover:text-white' : 'text-[var(--label-secondary)] hover:text-[var(--apple-blue)]'
+                    ]"
+                    title="续期此临时邮箱"
+                  >
+                    <TimerReset :class="['w-2.5 h-2.5', { 'animate-pulse': store.renewingMailboxId === mb.id }]" />
+                  </button>
                   <span
                     v-if="mb.is_external && mb.sync_status && mb.sync_status.startsWith('error')"
                     :class="[
@@ -854,7 +1001,7 @@ const saveMailboxSettings = async () => {
                   </button>
 
                   <button
-                    v-if="!mb.is_default"
+                    v-if="!mb.is_default && store.canDeleteMailbox(mb)"
                     type="button"
                     @click.stop="handleDeleteMailbox(mb)"
                     :class="[
@@ -865,6 +1012,17 @@ const saveMailboxSettings = async () => {
                   >
                     <Trash2 class="w-2.5 h-2.5" />
                   </button>
+
+                  <span
+                    v-if="tempInfo(mb)"
+                    :class="[
+                      'temp-badge ml-0.5',
+                      store.selectedMailboxId === mb.id ? 'is-selected' : tempInfo(mb).urgent ? 'is-urgent' : ''
+                    ]"
+                    :title="tempInfo(mb).expired ? '已到期，等待回收' : `临时邮箱 · 剩余 ${tempInfo(mb).text}`"
+                  >
+                    {{ tempInfo(mb).text }}
+                  </span>
 
                   <span
                     v-if="mb.unread_count"
@@ -926,6 +1084,42 @@ const saveMailboxSettings = async () => {
       </div>
     </div>
 
+    <!-- Identity: who am I, which role, where to manage the account -->
+    <div v-if="store.authMe" class="px-3 pt-2.5 pb-2 mac-hairline-t flex items-center gap-2.5 flex-shrink-0">
+      <span
+        class="w-[28px] h-[28px] rounded-full bg-gradient-to-b from-[#9aa3b2] to-[#6b7385] text-white text-[12.5px] font-semibold flex items-center justify-center flex-shrink-0 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.35)]"
+        aria-hidden="true"
+      >
+        {{ identityInitial }}
+      </span>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="text-[12.5px] font-semibold text-[var(--label-primary)] truncate leading-[1.3]">{{ identityName }}</span>
+          <span
+            :class="[
+              'text-[10.5px] px-1.5 h-[16px] inline-flex items-center rounded-[4px] flex-shrink-0 leading-none',
+              store.isAdmin
+                ? 'bg-[var(--fill-active-subtle)] text-[var(--apple-blue)] font-medium'
+                : 'bg-[var(--fill-tertiary)] text-[var(--label-secondary)]'
+            ]"
+          >
+            {{ roleLabel }}
+          </span>
+        </div>
+        <div class="flex items-center gap-1 min-w-0 text-[11.5px] leading-[1.35] mt-[1px]">
+          <template v-for="(link, i) in identityLinks" :key="link.href">
+            <span v-if="i > 0" class="text-[var(--label-quaternary)]" aria-hidden="true">·</span>
+            <a
+              :href="link.href"
+              class="text-[var(--apple-blue)] hover:opacity-75 transition truncate"
+            >
+              {{ link.label }}
+            </a>
+          </template>
+        </div>
+      </div>
+    </div>
+
     <!-- Bottom Status & Quick Spotlight / Settings Bar -->
     <div class="min-h-[36px] pt-2 pb-safe-compact px-3 mac-hairline-t flex items-center justify-between text-[11px] text-[var(--label-secondary)] flex-shrink-0">
       <button
@@ -951,6 +1145,68 @@ const saveMailboxSettings = async () => {
 
     <!-- Teleported macOS Sheets so backdrop-filter & z-index render above whole window -->
     <Teleport to="body">
+      <!-- Native-style mailbox context menu -->
+      <div
+        v-if="ctxMenu"
+        class="fixed inset-0 z-[65]"
+        @click="closeMailboxMenu"
+        @contextmenu.prevent="closeMailboxMenu"
+      >
+        <div
+          class="mac-spotlight absolute w-[208px] rounded-[10px] p-[5px] select-none"
+          :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }"
+          role="menu"
+          @click.stop
+        >
+          <p class="px-2 pt-1 pb-1.5 text-[11px] font-mono text-[var(--label-secondary)] truncate">
+            {{ ctxMenu.mb.address }}
+          </p>
+          <button type="button" role="menuitem" class="mac-menu-item" @click="runMenu(mb => store.copyAddress(mb.address))">
+            <Copy class="w-3.5 h-3.5" />
+            <span>复制地址</span>
+          </button>
+          <button
+            v-if="ctxMenu.mb.is_temp"
+            type="button"
+            role="menuitem"
+            class="mac-menu-item"
+            :disabled="Boolean(store.renewingMailboxId)"
+            @click="runMenu(handleRenewMailbox)"
+          >
+            <TimerReset class="w-3.5 h-3.5" />
+            <span class="flex-1 min-w-0 truncate">续期</span>
+            <span v-if="tempInfo(ctxMenu.mb)" class="text-[11px] tabular-nums text-[var(--label-tertiary)]">
+              剩 {{ tempInfo(ctxMenu.mb).text }}
+            </span>
+          </button>
+          <button
+            v-if="ctxMenu.mb.is_external"
+            type="button"
+            role="menuitem"
+            class="mac-menu-item"
+            @click="runMenu(handleSyncExternal)"
+          >
+            <RefreshCw class="w-3.5 h-3.5" />
+            <span>立即同步</span>
+          </button>
+          <button type="button" role="menuitem" class="mac-menu-item" @click="runMenu(openMailboxSettings)">
+            <SlidersHorizontal class="w-3.5 h-3.5" />
+            <span>所属分组设置</span>
+          </button>
+          <template v-if="!ctxMenu.mb.is_default && store.canDeleteMailbox(ctxMenu.mb)">
+            <div class="my-[5px] mx-2 mac-hairline-t" />
+            <button
+              type="button"
+              role="menuitem"
+              class="mac-menu-item mac-menu-item--danger"
+              @click="runMenu(handleDeleteMailbox)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+              <span>删除邮箱…</span>
+            </button>
+          </template>
+        </div>
+      </div>
       <!-- Sheet 1: Create Group -->
       <Transition name="mac-sheet-fade">
         <div

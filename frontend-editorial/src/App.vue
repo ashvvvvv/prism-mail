@@ -10,6 +10,7 @@ import ComposeSheet from './components/ComposeSheet.vue'
 import DomainSheet from './components/DomainSheet.vue'
 import ExternalSheet from './components/ExternalSheet.vue'
 import SettingsSheet from './components/SettingsSheet.vue'
+import TempMailboxSheet from './components/TempMailboxSheet.vue'
 import ToastLayer from './components/ToastLayer.vue'
 
 const store = useMailStore()
@@ -129,6 +130,7 @@ const handleGlobalKeydown = (e) => {
     store.isDomainModalOpen ||
     store.activeDomainDns ||
     store.isExternalModalOpen ||
+    store.isTempModalOpen ||
     store.confirmState
   ) {
     return
@@ -137,6 +139,8 @@ const handleGlobalKeydown = (e) => {
 
   const key = e.key.toLowerCase()
   if (key === 'c') {
+    // Compose shortcut only exists for accounts that may send.
+    if (!store.canSend) return
     e.preventDefault()
     store.openCompose()
   } else if (key === 'j' || e.key === 'ArrowDown') {
@@ -145,7 +149,7 @@ const handleGlobalKeydown = (e) => {
   } else if (key === 'k' || e.key === 'ArrowUp') {
     e.preventDefault()
     store.selectAdjacentMail(-1)
-  } else if (key === 'r' && store.selectedMailDetail) {
+  } else if (key === 'r' && store.selectedMailDetail && store.canSend) {
     e.preventDefault()
     salonRef.value?.triggerReply()
   } else if (key === '/') {
@@ -256,6 +260,7 @@ onBeforeUnmount(() => {
     <DomainSheet />
     <ExternalSheet />
     <SettingsSheet />
+    <TempMailboxSheet />
     <ToastLayer />
   </div>
 </template>

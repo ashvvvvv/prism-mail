@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useMailStore } from '../stores/mail'
 import PrismWordmark from './PrismWordmark.vue'
 import {
-  Search, MailPlus, Globe, PenLine, Sun, Moon, Settings, Menu
+  Search, MailPlus, Globe, PenLine, Sun, Moon, Settings, Menu, Plus
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -65,6 +65,7 @@ const inboxTotal = computed(() => {
       </button>
 
       <button
+        v-if="store.capabilities.can_add_external"
         @click="store.openExternalModal()"
         class="hidden sm:flex h-7 px-2.5 ed-btn-outline items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)]"
         title="添加外部邮箱"
@@ -74,6 +75,7 @@ const inboxTotal = computed(() => {
       </button>
 
       <button
+        v-if="store.capabilities.can_manage_domains"
         @click="store.isDomainModalOpen = true"
         class="hidden sm:flex h-7 px-2.5 ed-btn-outline items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)]"
         title="域名管理"
@@ -102,12 +104,23 @@ const inboxTotal = computed(() => {
       </button>
 
       <button
+        v-if="store.canSend"
         @click="store.openCompose()"
         class="h-7 px-2.5 sm:px-3 ed-btn-ink text-[11.5px] font-medium flex items-center gap-1.5"
         title="写邮件 (C)"
       >
         <PenLine class="w-3 h-3 stroke-[2]" />
         <span>写邮件</span>
+      </button>
+      <!-- Receive-only accounts: the primary slot becomes the temp-mailbox entry -->
+      <button
+        v-else-if="store.canCreateTemp"
+        @click="store.openTempModal()"
+        class="h-7 px-2.5 sm:px-3 ed-btn-ink text-[11.5px] font-medium flex items-center gap-1.5"
+        title="新建临时邮箱"
+      >
+        <Plus class="w-3 h-3 stroke-[2]" />
+        <span>临时邮箱</span>
       </button>
     </div>
   </header>

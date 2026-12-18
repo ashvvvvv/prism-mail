@@ -69,7 +69,7 @@ const handleDeleteDomain = async (domain) => {
   <!-- Add Domain Modal -->
   <Transition name="fade-scale">
     <div
-      v-if="store.isDomainModalOpen"
+      v-if="store.isDomainModalOpen && store.capabilities.can_manage_domains"
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeAdd"
     >
@@ -121,7 +121,7 @@ const handleDeleteDomain = async (domain) => {
   <!-- DNS Records Sheet -->
   <Transition name="fade-scale">
     <div
-      v-if="store.activeDomainDns"
+      v-if="store.activeDomainDns && store.activeDomainDns.dns_records && store.capabilities.can_manage_domains"
       class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
       @click.self="closeDns"
     >

@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { useMailStore, extractVerificationCode } from '../stores/mail'
-import { Search, X, RotateCw, Inbox, Paperclip, Star, CheckCheck, Trash2 } from 'lucide-vue-next'
+import { Search, X, RotateCw, Inbox, Paperclip, Star, CheckCheck, Trash2, Copy, CalendarPlus, ArrowUpRight } from 'lucide-vue-next'
+import { remainingInfo, remainingLong, formatExpiry } from '../utils/tempMailbox.js'
 
 const store = useMailStore()
 const searchInputRef = ref(null)
@@ -17,6 +18,38 @@ const folderMeta = computed(() => {
     trash: { cn: '废纸篓', en: 'TRASH' }
   }
   return map[store.selectedFolder] || { cn: store.selectedFolder, en: 'MAIL' }
+})
+
+// Temp mailbox context strip (only when a temp mailbox is the active scope)
+const tempMailbox = computed(() => {
+  const mb = store.currentMailbox
+  return mb && mb.is_temp ? mb : null
+})
+
+const tempNote = computed(() => {
+  const mb = tempMailbox.value
+  if (!mb) return ''
+  const n = (mb.name || '').trim()
+  return n && n !== mb.prefix && n !== mb.address ? n : ''
+})
+
+const tempTtl = computed(() => (tempMailbox.value ? remainingInfo(tempMailbox.value.expires_at, store.nowTick) : null))
+const tempExpiryExact = computed(() => (tempMailbox.value ? formatExpiry(tempMailbox.value.expires_at) : ''))
+const tempRemaining = computed(() => (tempMailbox.value ? remainingLong(tempMailbox.value.expires_at, store.nowTick) : ''))
+const isRenewing = computed(() => Boolean(tempMailbox.value && store.renewingMailboxId === tempMailbox.value.id))
+
+const renewCurrent = async () => {
+  if (!tempMailbox.value) return
+  try {
+    await store.renewTempMailbox(tempMailbox.value.id)
+  } catch {}
+}
+
+const ledgerRubric = computed(() => {
+  if (tempMailbox.value) return '临时邮箱'
+  if (store.selectedMailboxId) return '单个邮箱'
+  if (store.scopeLabel) return '筛选范围'
+  return '全部邮箱'
 })
 
 const formatSenderName = (raw) => {
@@ -123,7 +156,7 @@ defineExpose({
     <div class="px-4 pt-3 pb-3 border-b border-[var(--rule-medium)] space-y-2.5">
       <!-- Top Rubric & Quick Bulk Actions -->
       <div class="flex items-center justify-between gap-2">
-        <span class="ed-rubric truncate">02 / {{ folderMeta.en }}</span>
+        <span class="ed-rubric truncate">{{ ledgerRubric }}</span>
         <div class="flex items-center gap-2.5 flex-shrink-0">
           <button
             type="button"
@@ -227,6 +260,61 @@ defineExpose({
       </div>
     </div>
 
+    <!-- Temp mailbox context strip: a marginal note pinned above the ledger -->
+    <div
+      v-if="tempMailbox"
+      :class="['ed-temp-strip px-4 py-2.5 border-b border-[var(--rule-faint)]', tempTtl?.urgent ? 'is-urgent' : '']"
+    >
+      <div class="flex items-start justify-between gap-3 min-w-0">
+        <div class="flex-1 min-w-0">
+          <p class="font-serif text-[14px] leading-snug text-[var(--ink-primary)] truncate" :title="tempNote || '未填写用途'">
+            <span v-if="tempNote">{{ tempNote }}</span>
+            <span v-else class="italic text-[var(--ink-muted)]">未填写用途</span>
+          </p>
+          <p class="mt-0.5 font-mono text-[11px] leading-snug text-[var(--ink-secondary)] truncate" :title="tempMailbox.address">
+            {{ tempMailbox.address }}
+          </p>
+        </div>
+        <div class="flex items-center gap-1 flex-shrink-0">
+          <button
+            type="button"
+            @click="store.copyAddress(tempMailbox.address)"
+            class="h-7 px-2 inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-[2px] transition"
+            title="复制邮箱地址"
+          >
+            <Copy class="w-3 h-3" />
+            <span>复制</span>
+          </button>
+          <button
+            type="button"
+            @click="renewCurrent"
+            :disabled="isRenewing"
+            :class="[
+              'h-7 px-2 inline-flex items-center gap-1 text-[11.5px] rounded-[2px] transition disabled:opacity-50',
+              tempTtl?.urgent
+                ? 'text-[var(--accent-ochre)] font-medium hover:bg-[var(--bg-hover)]'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+            ]"
+            title="延长有效期"
+          >
+            <CalendarPlus :class="['w-3 h-3', { 'animate-pulse': isRenewing }]" />
+            <span>{{ isRenewing ? '续期中' : '续期' }}</span>
+          </button>
+        </div>
+      </div>
+      <p class="mt-1.5 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11.5px] leading-snug text-[var(--ink-muted)]">
+        <span class="tabular-nums">{{ tempExpiryExact }} 到期</span>
+        <span class="text-[var(--ink-faint)]" aria-hidden="true">·</span>
+        <span :class="['tabular-nums', tempTtl?.urgent ? 'text-[var(--accent-ochre)] font-medium' : 'text-[var(--ink-secondary)]']">
+          {{ tempRemaining }}
+        </span>
+        <span class="text-[var(--ink-faint)]" aria-hidden="true">·</span>
+        <a href="/account#history" class="ed-link inline-flex items-center gap-0.5">
+          历史记录<ArrowUpRight class="w-3 h-3" />
+        </a>
+      </p>
+    </div>
+
     <!-- Correspondence Ledger List -->
     <div class="flex-1 overflow-y-auto pb-safe">
       <!-- Loading Skeleton -->
@@ -250,7 +338,9 @@ defineExpose({
         <p class="font-serif text-[14px] text-[var(--ink-secondary)]">
           {{ store.streamUnreadOnly ? '暂无未读邮件' : '暂无邮件' }}
         </p>
-        <span class="ed-rubric">NO MESSAGES</span>
+        <p v-if="tempMailbox && !store.streamUnreadOnly" class="max-w-[260px] text-[12px] leading-relaxed text-[var(--ink-muted)]">
+          把上方地址填到需要验证的地方，来信会出现在这里。
+        </p>
       </div>
 
       <!-- Ledger Entries -->

@@ -11,6 +11,7 @@ import DomainModal from './components/DomainModal.vue'
 import ExternalModal from './components/ExternalModal.vue'
 import SettingsModal from './components/SettingsModal.vue'
 import MacToastAndAlert from './components/MacToastAndAlert.vue'
+import TempMailboxSheet from './components/TempMailboxSheet.vue'
 
 const store = useMailStore()
 const toolbarRef = ref(null)
@@ -126,6 +127,7 @@ const handleGlobalKeydown = (e) => {
     store.isDomainModalOpen ||
     store.activeDomainDns ||
     store.isExternalModalOpen ||
+    store.isTempModalOpen ||
     store.confirmState
   ) {
     return
@@ -134,6 +136,7 @@ const handleGlobalKeydown = (e) => {
 
   const key = e.key.toLowerCase()
   if (key === 'c') {
+    if (!store.canSend) return
     e.preventDefault()
     store.openCompose()
   } else if (key === 'j' || e.key === 'ArrowDown') {
@@ -142,7 +145,7 @@ const handleGlobalKeydown = (e) => {
   } else if (key === 'k' || e.key === 'ArrowUp') {
     e.preventDefault()
     store.selectAdjacentMail(-1)
-  } else if (key === 'r' && store.selectedMailDetail) {
+  } else if (key === 'r' && store.selectedMailDetail && store.canSend) {
     e.preventDefault()
     readerRef.value?.triggerReply()
   } else if (key === '/') {
@@ -255,6 +258,7 @@ onBeforeUnmount(() => {
     <ComposeModal />
     <DomainModal />
     <ExternalModal />
+    <TempMailboxSheet />
     <SettingsModal />
     <MacToastAndAlert />
   </div>

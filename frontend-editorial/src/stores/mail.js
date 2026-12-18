@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { copyText, formatExpiry } from '../utils/tempMailbox.js'
 
 let toastSeq = 1
 let schemeMediaBound = false
@@ -36,6 +37,26 @@ function resolveEditorialTheme(colorMode) {
 }
 
 const initialColorMode = normalizeColorMode(localStorage.getItem('prism_color_mode'))
+
+// Before /api/auth/me answers we stay conservative: only reading is assumed.
+const DEFAULT_CAPABILITIES = {
+  can_manage_users: false,
+  can_manage_domains: false,
+  can_create_permanent_mailbox: false,
+  can_create_temp_mailbox: false,
+  can_send: false,
+  can_add_external: false
+}
+// Older single-user backends without /api/auth/me: the only user is the owner.
+const LEGACY_CAPABILITIES = {
+  can_manage_users: false,
+  can_manage_domains: true,
+  can_create_permanent_mailbox: true,
+  can_create_temp_mailbox: false,
+  can_send: true,
+  can_add_external: true
+}
+let nowTimer = null
 
 export function extractVerificationCode(subject = '', text = '', html = '') {
   const strippedHtml = html
@@ -100,6 +121,18 @@ export const useMailStore = defineStore('mail', {
     isExternalModalOpen: false,
     editingExternalMailbox: null,
 
+    // Identity, role capabilities & temp mailbox lifecycle
+    authMe: null,
+    authLoaded: false,
+    capabilities: { ...DEFAULT_CAPABILITIES },
+    tempGrants: [],
+    tempUsage: { active_count: 0, quota: 0 },
+    adminCap: null,
+    isTempModalOpen: false,
+    tempModalPreset: null,
+    renewingMailboxId: null,
+    nowTick: Date.now(),
+
     // Editorial Toasts & Confirm Dialog
     isBulkOperating: false,
     toasts: [],
@@ -135,6 +168,39 @@ export const useMailStore = defineStore('mail', {
         if (m) return { ...m, domain_name: d.name }
       }
       return null
+    },
+
+    isAdmin(state) {
+      return Boolean(state.authMe?.is_admin)
+    },
+
+    canSend(state) {
+      return Boolean(state.capabilities?.can_send)
+    },
+
+    canCreateTemp(state) {
+      return Boolean(state.capabilities?.can_create_temp_mailbox) && state.tempGrants.length > 0
+    },
+
+    tempQuotaLeft(state) {
+      const quota = Number(state.tempUsage?.quota) || 0
+      const used = Number(state.tempUsage?.active_count) || 0
+      return Math.max(0, quota - used)
+    },
+
+    identityLabel(state) {
+      const me = state.authMe
+      if (!me) return state.user?.display_name || state.user?.username || ''
+      return me.display_name || me.username || ''
+    },
+
+    /** Whether the current user may delete this mailbox (members: only own temp + external). */
+    canDeleteMailbox(state) {
+      return (mb) => {
+        if (!mb) return false
+        if (state.capabilities?.can_create_permanent_mailbox) return true
+        return Boolean(mb.is_temp || mb.is_external)
+      }
     },
 
     hasActiveScope(state) {
@@ -259,7 +325,13 @@ export const useMailStore = defineStore('mail', {
         if (mql.addEventListener) mql.addEventListener('change', onSchemeChange)
         else if (mql.addListener) mql.addListener(onSchemeChange)
       }
+      if (!nowTimer && typeof window !== 'undefined') {
+        nowTimer = window.setInterval(() => {
+          this.nowTick = Date.now()
+        }, 30000)
+      }
       await Promise.all([
+        this.refreshAuthMe(),
         this.fetchBranding(),
         this.fetchProfile(),
         this.fetchDomains(),
@@ -278,13 +350,103 @@ export const useMailStore = defineStore('mail', {
       }
     },
 
+    async refreshAuthMe() {
+      try {
+        const res = await fetch('/api/auth/me', { cache: 'no-store' })
+        if (res.status === 404) {
+          this.capabilities = { ...LEGACY_CAPABILITIES }
+          return null
+        }
+        if (!res.ok) return null
+        const me = await res.json()
+        this.authMe = me
+        this.capabilities = { ...DEFAULT_CAPABILITIES, ...(me.capabilities || {}) }
+        this.tempGrants = Array.isArray(me.temp_grants) ? me.temp_grants.filter(g => g.allow_temp !== false) : []
+        this.tempUsage = me.temp_usage || { active_count: 0, quota: 0 }
+        this.adminCap = me.admin_cap || null
+        return me
+      } catch {
+        return null
+      } finally {
+        this.authLoaded = true
+      }
+    },
+
+    openTempModal(preset = null) {
+      if (!this.canCreateTemp) {
+        this.notify('当前账户未开通临时邮箱权限', 'error')
+        return
+      }
+      this.isMobileNavOpen = false
+      this.tempModalPreset = preset
+      this.isTempModalOpen = true
+    },
+
+    closeTempModal() {
+      this.isTempModalOpen = false
+      this.tempModalPreset = null
+    },
+
+    async createTempMailbox({ domain_id = null, prefix = '', name = '', ttl_hours = null } = {}) {
+      const body = {}
+      if (domain_id) body.domain_id = domain_id
+      if (prefix && String(prefix).trim()) body.prefix = String(prefix).trim()
+      if (name && String(name).trim()) body.name = String(name).trim()
+      if (ttl_hours) body.ttl_hours = Number(ttl_hours)
+      const res = await fetch('/api/temp-mailboxes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+      const data = await assertOkJson(res, '创建临时邮箱失败')
+      await Promise.all([this.fetchDomains(), this.fetchGroupedMailboxes(), this.refreshAuthMe()])
+      this.selectScope({ domainId: data.domain_id || null, mailboxId: data.id })
+      return data
+    },
+
+    async renewTempMailbox(mailboxId, ttlHours = null) {
+      if (!mailboxId || this.renewingMailboxId) return null
+      this.renewingMailboxId = mailboxId
+      try {
+        const res = await fetch(`/api/mailboxes/${mailboxId}/renew`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ttlHours ? { ttl_hours: Number(ttlHours) } : {})
+        })
+        const data = await assertOkJson(res, '续期失败')
+        await Promise.all([this.fetchDomains(), this.fetchGroupedMailboxes()])
+        this.nowTick = Date.now()
+        this.notify(`已续期至 ${formatExpiry(data.expires_at)}`, 'success')
+        return data
+      } catch (err) {
+        this.notify(err.message || '续期失败', 'error')
+        throw err
+      } finally {
+        this.renewingMailboxId = null
+      }
+    },
+
+    async copyAddress(address) {
+      const ok = await copyText(address)
+      this.notify(ok ? `已复制 ${address}` : '复制失败，请手动选择地址', ok ? 'success' : 'error')
+      return ok
+    },
+
     openCompose(preset = null) {
+      if (!this.capabilities?.can_send) {
+        this.notify('当前账户未开通发信权限', 'error')
+        return
+      }
       this.composePreset = preset
       this.isComposeOpen = true
       this.isMobileNavOpen = false
     },
 
     openExternalModal(mailbox = null) {
+      if (!mailbox && !this.capabilities?.can_add_external) {
+        this.notify('当前账户未开通外部邮箱接入权限', 'error')
+        return
+      }
       this.editingExternalMailbox = mailbox
       this.isExternalModalOpen = true
       this.isMobileNavOpen = false

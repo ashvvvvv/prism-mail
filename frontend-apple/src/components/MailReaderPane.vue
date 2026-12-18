@@ -126,6 +126,7 @@ const handleEditDraft = () => {
 }
 
 const handleReply = () => {
+  if (!store.canSend) return
   const detail = store.selectedMailDetail
   if (!detail) return
   if (detail.folder === 'drafts') {
@@ -243,7 +244,7 @@ defineExpose({
                   <!-- Quick Message Actions -->
                   <div class="flex items-center h-[25px] rounded-[6px] bg-[var(--fill-quaternary)] border border-[var(--separator)] divide-x divide-[var(--separator)] overflow-hidden">
                     <button
-                      v-if="isDraft"
+                      v-if="isDraft && store.canSend"
                       type="button"
                       @click="handleEditDraft"
                       class="px-2.5 h-full flex items-center gap-1 text-[11.5px] bg-[var(--apple-blue)] text-white hover:brightness-105 font-medium transition"
@@ -253,7 +254,7 @@ defineExpose({
                       <span>编辑并发送</span>
                     </button>
                     <button
-                      v-else
+                      v-else-if="store.canSend"
                       type="button"
                       @click="handleReply"
                       class="px-2 h-full flex items-center gap-1 text-[11.5px] text-[var(--apple-blue)] hover:bg-[var(--fill-hover)] font-medium transition"

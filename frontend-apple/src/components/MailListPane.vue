@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { useMailStore } from '../stores/mail'
+import TempContextStrip from './TempContextStrip.vue'
 import {
   Inbox,
   ChevronRight,
@@ -214,6 +215,9 @@ const shouldHideBottomDivider = (idx) => {
         <X class="w-3 h-3" />
       </button>
     </div>
+
+    <!-- Temp mailbox lifecycle context (note, expiry, copy, renew, history) -->
+    <TempContextStrip />
 
     <!-- Bulk Quick Actions Bar (Desktop & Mobile) -->
     <div class="px-3.5 py-1.5 mac-hairline-b bg-[var(--bg-list)] flex items-center justify-between gap-2 text-[11.5px]">

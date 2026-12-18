@@ -90,6 +90,73 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Temp mailbox remaining-time chip: quiet by default, amber inside the final 24h */
+.pm-ttl-badge {
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+}
+span.pm-ttl-badge:not(.hidden) {
+  display: inline-flex;
+}
+.pm-ttl-badge.is-urgent {
+  color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
+}
+.pm-ttl-badge.is-action {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  transition: background-color 140ms ease;
+}
+.pm-ttl-badge.is-action:hover {
+  background: var(--bg-pill);
+}
+
+/* Sidebar mailbox rows: the muted prefix yields space before the purpose note does,
+   and hover-only actions leave the layout entirely on pointer devices. */
+.pm-mb-prefix {
+  flex-shrink: 999;
+}
+@media (hover: hover) {
+  .pm-mb-row .pm-mb-act {
+    display: none;
+  }
+  .pm-mb-row:hover .pm-mb-act,
+  .pm-mb-row:focus-within .pm-mb-act {
+    display: inline-flex;
+  }
+}
+
+.pm-id-avatar {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-primary);
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px var(--border-hairline);
+}
+.pm-id-avatar.is-admin {
+  color: var(--btn-primary-text);
+  background: var(--btn-primary-bg);
+  box-shadow: none;
+}
+
 /* Custom Whisper-Quiet Scrollbars */
 ::-webkit-scrollbar {
   width: 5px;

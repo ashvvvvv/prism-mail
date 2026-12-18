@@ -10,6 +10,7 @@ import DomainSheet from './components/DomainSheet.vue'
 import ExternalSheet from './components/ExternalSheet.vue'
 import SettingsSheet from './components/SettingsSheet.vue'
 import ToastLayer from './components/ToastLayer.vue'
+import TempMailboxSheet from './components/TempMailboxSheet.vue'
 
 const store = useMailStore()
 const streamRef = ref(null)
@@ -122,6 +123,7 @@ const handleGlobalKeydown = (e) => {
     store.activeDomainDns ||
     store.isExternalModalOpen ||
     store.isSettingsOpen ||
+    store.isTempModalOpen ||
     store.confirmState
   ) {
     return
@@ -130,15 +132,20 @@ const handleGlobalKeydown = (e) => {
 
   const key = e.key.toLowerCase()
   if (key === 'c') {
+    if (!store.canSend) return
     e.preventDefault()
     store.openCompose()
+  } else if (key === 't') {
+    if (!store.canCreateTemp) return
+    e.preventDefault()
+    store.openTempModal()
   } else if (key === 'j' || e.key === 'ArrowDown') {
     e.preventDefault()
     store.selectAdjacentMail(1)
   } else if (key === 'k' || e.key === 'ArrowUp') {
     e.preventDefault()
     store.selectAdjacentMail(-1)
-  } else if (key === 'r' && store.selectedMailDetail) {
+  } else if (key === 'r' && store.selectedMailDetail && store.canSend) {
     e.preventDefault()
     atelierRef.value?.triggerReply()
   } else if (key === '/') {
@@ -250,6 +257,7 @@ onBeforeUnmount(() => {
     <DomainSheet />
     <ExternalSheet />
     <SettingsSheet />
+    <TempMailboxSheet />
     <ToastLayer />
   </div>
 </template>

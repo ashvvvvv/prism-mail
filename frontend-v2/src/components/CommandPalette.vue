@@ -3,7 +3,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 import { useMailStore } from '../stores/mail'
 import {
   Search, Inbox, PenLine, MailPlus, Globe, Sun, Moon, Monitor,
-  RotateCw, ArrowRight, Settings, Layers, Mail
+  RotateCw, ArrowRight, Settings, Layers, Mail, Timer, UserRound
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -12,7 +12,15 @@ const activeIdx = ref(0)
 const inputRef = ref(null)
 
 const quickCommands = computed(() => [
-  {
+  store.canCreateTemp && {
+    id: 'cmd_temp',
+    type: 'command',
+    label: '新建临时邮箱',
+    hint: 'T',
+    icon: Timer,
+    run: () => store.openTempModal()
+  },
+  store.canSend && {
     id: 'cmd_compose',
     type: 'command',
     label: '写邮件',
@@ -37,6 +45,14 @@ const quickCommands = computed(() => [
     run: () => { window.location.href = '/ui' }
   },
   {
+    id: 'cmd_account',
+    type: 'command',
+    label: store.isAdmin ? '成员管理与账户' : '账户与历史临时邮箱',
+    hint: '↗',
+    icon: UserRound,
+    run: () => { window.location.href = store.isAdmin ? '/account#members' : '/account' }
+  },
+  store.capabilities.can_add_external && {
     id: 'cmd_external',
     type: 'command',
     label: '添加外部邮箱',
@@ -63,7 +79,7 @@ const quickCommands = computed(() => [
     icon: RotateCw,
     run: () => store.fetchMails(true)
   },
-  {
+  store.capabilities.can_manage_domains && {
     id: 'cmd_domain',
     type: 'command',
     label: '域名管理',
@@ -87,7 +103,7 @@ const quickCommands = computed(() => [
     icon: Monitor,
     run: () => store.setColorMode('system')
   }
-])
+].filter(Boolean))
 
 const combinedItems = computed(() => {
   const q = query.value.trim().toLowerCase()

@@ -463,6 +463,91 @@ body {
   opacity: 0;
 }
 
+/* macOS context menu rows (menu radius 10 = item radius 5 + padding 5) */
+.mac-menu-item {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--label-primary);
+  text-align: left;
+}
+
+.mac-menu-item:hover:not(:disabled),
+.mac-menu-item:focus-visible {
+  background-color: var(--apple-blue);
+  color: #ffffff;
+  outline: none;
+}
+
+.mac-menu-item:hover:not(:disabled) span {
+  color: inherit;
+}
+
+.mac-menu-item:disabled {
+  opacity: 0.45;
+}
+
+.mac-menu-item--danger {
+  color: var(--apple-red);
+}
+
+.mac-menu-item--danger:hover:not(:disabled) {
+  background-color: var(--apple-red);
+}
+
+/* Temp mailbox lifecycle tones (amber when < 24h) */
+:root,
+html[data-theme="cupertino-light"] {
+  --temp-urgent-ink: #b25e00;
+  --temp-urgent-fill: rgba(255, 149, 0, 0.14);
+}
+
+html[data-theme="cupertino-dark"] {
+  --temp-urgent-ink: #ffb340;
+  --temp-urgent-fill: rgba(255, 159, 10, 0.2);
+}
+
+.temp-ink-urgent {
+  color: var(--temp-urgent-ink);
+}
+
+.temp-tone-urgent {
+  background-color: var(--temp-urgent-fill);
+  color: var(--temp-urgent-ink);
+}
+
+.temp-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background-color: var(--fill-tertiary);
+  color: var(--label-secondary);
+}
+
+.temp-badge.is-urgent {
+  background-color: var(--temp-urgent-fill);
+  color: var(--temp-urgent-ink);
+}
+
+.temp-badge.is-selected {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
 @media (hover: none) {
   .mac-touch-show {
     opacity: 0.78 !important;

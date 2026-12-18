@@ -160,7 +160,7 @@ defineExpose({
           </button>
 
           <button
-            v-if="isDraft"
+            v-if="isDraft && store.canSend"
             type="button"
             @click="handleEditDraft"
             class="h-7 px-3 rounded-lg pm-btn-primary text-[12px] font-medium flex items-center gap-1.5 transition"
@@ -171,7 +171,7 @@ defineExpose({
           </button>
 
           <button
-            v-else
+            v-else-if="!isDraft && store.canSend"
             @click="handleReply"
             class="h-7 px-3 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1.5 transition"
           >
@@ -372,9 +372,13 @@ defineExpose({
             <kbd class="pm-kbd">⌘K</kbd>
             <span>命令面板</span>
           </span>
-          <span class="flex items-center gap-1.5">
+            <span v-if="store.canSend" class="flex items-center gap-1.5">
             <kbd class="pm-kbd">C</kbd>
             <span>撰写</span>
+          </span>
+          <span v-else-if="store.canCreateTemp" class="flex items-center gap-1.5">
+            <kbd class="pm-kbd">T</kbd>
+            <span>临时邮箱</span>
           </span>
           <span class="flex items-center gap-1.5">
             <kbd class="pm-kbd">J</kbd>

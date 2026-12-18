@@ -106,7 +106,7 @@ const handleEditDraft = () => {
 
 const handleReply = () => {
   const detail = store.selectedMailDetail
-  if (!detail) return
+  if (!detail || !store.canSend) return
   if (detail.folder === 'drafts') {
     handleEditDraft()
     return
@@ -170,7 +170,7 @@ defineExpose({
           </span>
 
           <button
-            v-if="isDraft"
+            v-if="isDraft && store.canSend"
             type="button"
             @click="handleEditDraft"
             class="h-7 px-2.5 sm:px-3 ed-btn-ink text-[12px] font-medium flex items-center gap-1.5"
@@ -181,7 +181,7 @@ defineExpose({
           </button>
 
           <button
-            v-else
+            v-else-if="!isDraft && store.canSend"
             @click="handleReply"
             class="h-7 px-2.5 sm:px-3 ed-btn-outline text-[12px] font-medium flex items-center gap-1.5"
           >

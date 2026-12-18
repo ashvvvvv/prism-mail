@@ -16,7 +16,9 @@ import {
   CornerDownLeft,
   Layers,
   Settings,
-  LogOut
+  LogOut,
+  Timer,
+  UserRound
 } from 'lucide-vue-next'
 
 const store = useMailStore()
@@ -31,7 +33,26 @@ const quickCommands = computed(() => [
     label: '写邮件',
     hint: 'C',
     icon: SquarePen,
+    show: store.canSend,
     run: () => store.openCompose()
+  },
+  {
+    id: 'cmd_temp',
+    type: 'command',
+    label: '新建临时邮箱',
+    hint: '',
+    icon: Timer,
+    show: store.canCreateTemp,
+    run: () => store.openTempModal()
+  },
+  {
+    id: 'cmd_account',
+    type: 'command',
+    label: store.isAdmin ? '账户与成员管理' : '账户与历史临时邮箱',
+    hint: '↗',
+    icon: UserRound,
+    show: Boolean(store.authMe),
+    run: () => { window.location.href = '/account' }
   },
   {
     id: 'cmd_external',
@@ -39,6 +60,7 @@ const quickCommands = computed(() => [
     label: '添加外部邮箱',
     hint: '',
     icon: MailPlus,
+    show: Boolean(store.capabilities.can_add_external),
     run: () => store.openExternalModal()
   },
   {
@@ -63,6 +85,7 @@ const quickCommands = computed(() => [
     label: '域名管理',
     hint: '',
     icon: Globe,
+    show: Boolean(store.capabilities.can_manage_domains),
     run: () => { store.isDomainModalOpen = true }
   },
   {
@@ -126,7 +149,7 @@ const quickCommands = computed(() => [
       window.location.href = '/login'
     }
   }
-])
+].filter(cmd => cmd.show !== false))
 
 const combinedItems = computed(() => {
   const rawQ = query.value.trim()
