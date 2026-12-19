@@ -318,6 +318,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
     .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
     .tab:focus-visible { outline-offset: -2px; border-radius: 6px 6px 0 0; }
     .mcp-hint { margin-top: 10px; }
+    .oauth-actions { margin-top: 10px; }
+    .oauth-actions .btn.quiet { margin-left: -10px; }
 
     /* Toolbar & lists */
     .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -610,8 +612,10 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
             <button type="button" class="btn ghost sm" id="copyOAuthBtn">复制地址</button>
           </div>
           <div class="code"><pre id="oauthResource"></pre></div>
-          <p class="hint">仅允许列出邮箱、搜索和阅读邮件。邮箱白名单同样适用，请先检查下方范围。客户端回调地址须由管理员预先允许。</p>
-          <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 只读授权</button>
+          <p class="hint mcp-hint">仅允许列出邮箱、搜索和阅读邮件。邮箱白名单同样适用，请先检查下方范围。客户端回调地址须由管理员预先允许。</p>
+          <div class="oauth-actions">
+            <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 只读授权</button>
+          </div>
         </section>
 
         <section class="block" aria-labelledby="h-policy">

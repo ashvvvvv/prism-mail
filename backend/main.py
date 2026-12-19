@@ -125,7 +125,7 @@ _cors_origins = [
 
 
 class _NonMcpCORSMiddleware:
-    """Apply credentialed CORS only to Web/REST routes; strictly exclude `/mcp`."""
+    """Apply credentialed CORS only to Web/REST routes; strictly exclude `/mcp`, `/oauth`, and `/.well-known`."""
 
     def __init__(self, inner_app, **cors_kwargs):
         self.raw_app = inner_app
@@ -134,7 +134,13 @@ class _NonMcpCORSMiddleware:
     async def __call__(self, scope, receive, send):
         if scope.get("type") == "http":
             path = scope.get("path", "")
-            if path == "/mcp" or path.startswith("/mcp/"):
+            if (
+                path == "/mcp"
+                or path.startswith("/mcp/")
+                or path == "/oauth"
+                or path.startswith("/oauth/")
+                or path.startswith("/.well-known/")
+            ):
                 await self.raw_app(scope, receive, send)
                 return
         await self.cors_app(scope, receive, send)

@@ -334,3 +334,68 @@ def test_live_mailbox_policy_and_owner_isolation(site):
             result = rpc._call_mcp_tool(web, token, "read_mail", {"mail_id": mid})
             assert "MAIL_NOT_FOUND" in rpc._tool_error_text(result)
         assert not db.get(dbm.Mail, ids[0]).is_read
+
+
+def test_issue_rejects_expired_client_boundary(site, monkeypatch):
+    web, _ = site
+    client = register(web)
+    form = code_form(web, client)
+    now = int(time.time())
+    server = oauth.configured_server()
+    info = server._client(client["client_id"])
+    info.client_secret_expires_at = now
+    monkeypatch.setattr(oauth.time, "time", lambda: now)
+    assert server._issue(info, form["code"]) is None
+    with dbm.SessionLocal() as db:
+        row = db.query(oauth.Grant).filter_by(client_id=client["client_id"]).one()
+        assert row.code_hash is not None and row.access_hash is None
+
+
+def test_registration_respects_max_clients_cap(site, monkeypatch):
+    web, _ = site
+    monkeypatch.setattr(oauth, "MAX_CLIENTS", 1)
+    first = register(web)
+    blocked = web.post("/oauth/register", json={
+        "redirect_uris": [CALLBACK], "token_endpoint_auth_method": "client_secret_post",
+    })
+    assert blocked.status_code == 400
+    assert blocked.json()["error"] == "invalid_client_metadata"
+    with dbm.SessionLocal() as db:
+        row = db.get(oauth.Client, first["client_id"])
+        row.expires_at = int(time.time()) - 1
+        db.commit()
+    assert register(web)["client_id"] != first["client_id"]
+
+
+def test_cors_middleware_excludes_oauth_and_well_known():
+    third_party = "https://cors.example.org"
+    app = FastAPI()
+
+    @app.get("/oauth/authorize")
+    def _auth():
+        return {"ok": True}
+
+    @app.get("/.well-known/oauth-authorization-server")
+    def _meta():
+        return {"ok": True}
+
+    @app.get("/api/ping")
+    def _ping():
+        return {"ok": True}
+
+    app.add_middleware(
+        fx.main._NonMcpCORSMiddleware,
+        allow_origins=[third_party],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    with TestClient(app) as client:
+        for path in ("/oauth/authorize", "/.well-known/oauth-authorization-server"):
+            res = client.get(path, headers={"Origin": third_party})
+            assert res.status_code == 200
+            assert "access-control-allow-origin" not in res.headers
+            assert "access-control-allow-credentials" not in res.headers
+        api_res = client.get("/api/ping", headers={"Origin": third_party})
+        assert api_res.headers.get("access-control-allow-origin") == third_party
+

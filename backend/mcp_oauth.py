@@ -27,7 +27,7 @@ from mcp.server.auth.settings import ClientRegistrationOptions
 from mcp.server.transport_security import RequestBodyLimitMiddleware
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import ValidationError
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, select, update
 from starlette.concurrency import run_in_threadpool
 
 from database import (
@@ -41,6 +41,7 @@ SCOPE = "mcp"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 86400
 CLIENT_TTL = 90 * 86400
+MAX_CLIENTS = 1024
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource"
 SERVER_METADATA = "/.well-known/oauth-authorization-server"
 PUBLIC_PATHS = frozenset({
@@ -215,6 +216,9 @@ class McpOAuth:
             })
             with SessionLocal() as db:
                 db.execute(delete(Client).where(Client.expires_at <= int(time.time())))
+                if (db.scalar(select(func.count(Client.id))) or 0) >= MAX_CLIENTS:
+                    db.commit()
+                    raise RegistrationError("invalid_client_metadata")
                 db.add(Client(id=client.client_id, metadata_enc=encrypt_secret(record),
                               expires_at=client.client_secret_expires_at))
                 db.commit()
@@ -281,10 +285,12 @@ class McpOAuth:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>只读授权 · PrismMail</title>
 <style>
-body{{max-width:32rem;margin:10vh auto;padding:1.4rem;font:1rem/1.7 system-ui;color:#192843}}
-h1{{font-size:1.5rem}}code{{overflow-wrap:anywhere}}form{{display:flex;gap:1rem}}
+:root{{color-scheme:light dark}}
+body{{max-width:32rem;margin:10vh auto;padding:1.4rem;font:1rem/1.65 system-ui;color:#192843}}
+h1{{font-size:1.5rem;line-height:1.25;text-wrap:balance}}code{{overflow-wrap:anywhere}}form{{display:flex;gap:1rem}}
 button{{font:inherit;padding:.5rem 1rem;border:0;border-radius:.6rem;cursor:pointer}}
 button[value=allow]{{background:#1557b5;color:white}}
+@media(prefers-color-scheme:dark){{body{{background:#111318;color:#e6eaf2}}button[value=deny]{{background:#252a34;color:#e6eaf2}}button[value=allow]{{background:#2563eb}}}}
 </style>
 <main><strong>PrismMail</strong><h1>允许此应用读取邮件吗？</h1>
 <p>当前账号 <b>{html.escape(name)}</b>。授权后，应用可列出邮箱、搜索和阅读邮件，包括邮件中的验证码和登录链接。
@@ -393,6 +399,8 @@ button[value=allow]{{background:#1557b5;color:white}}
             end = row.expires_at if refreshing else min(
                 now + (REFRESH_TTL if refresh else ACCESS_TTL), client.client_secret_expires_at
             )
+            if end <= now:
+                return None
             access = "pm_at_" + secrets.token_urlsafe(32)
             expires = min(end, now + ACCESS_TTL)
             changed = db.execute(update(Grant).where(
