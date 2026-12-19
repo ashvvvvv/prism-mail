@@ -1213,11 +1213,17 @@ LOGOUT_HTML = """<!DOCTYPE html>
 """
 
 
+def can_send_via_agent(user: User) -> bool:
+    """Shared admin ceiling. The user's REST key and each OAuth grant opt in separately."""
+    cap = get_admin_cap(user=user)
+    return cap["can_send"] and cap["allow_agent_send"]
+
+
 def register_auth_middleware_and_routes(app: FastAPI) -> None:
     ensure_user_auth_ready()
     oauth = mcp_oauth.configured_server()
     if oauth:
-        oauth.install(app, COOKIE_NAME)
+        oauth.install(app, COOKIE_NAME, can_send=can_send_via_agent)
 
     def on_oauth_origin(request: Request) -> bool:
         if oauth is None or not _is_https(request):
@@ -1298,8 +1304,10 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
 
             bearer_token = _extract_strict_bearer_token(request)
             is_oauth = oauth is not None and bearer_token.startswith("pm_at_")
+            access = None
             if is_oauth:
-                user_id = await run_in_threadpool(oauth.authenticate, bearer_token) if on_oauth_origin(request) else None
+                access = await run_in_threadpool(oauth.authenticate, bearer_token) if on_oauth_origin(request) else None
+                user_id = access.user_id if access else None
             else:
                 user_id = await run_in_threadpool(_authenticate_mcp_bearer, bearer_token) if bearer_token else None
             if user_id is None:
@@ -1319,11 +1327,11 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
             if not is_oauth:
                 request.state.api_key_user_id = user_id
             ctx_token = MCP_CURRENT_USER_ID.set(user_id)
-            readonly = mcp_oauth.READ_ONLY.set(is_oauth)
+            access_ctx = mcp_oauth.CURRENT_ACCESS.set(access)
             try:
                 resp = await call_next(request)
             finally:
-                mcp_oauth.READ_ONLY.reset(readonly)
+                mcp_oauth.CURRENT_ACCESS.reset(access_ctx)
                 MCP_CURRENT_USER_ID.reset(ctx_token)
 
             if "access-control-allow-credentials" in resp.headers:
@@ -1546,6 +1554,7 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 "api_key": None,
                 "api_key_masked": mask_api_key(user.api_key),
                 "mcp_oauth_resource": oauth.resource if oauth else None,
+                "gemini_send_available": bool(oauth and oauth.gemini_send and can_send_via_agent(user)),
                 "ui_edition": edition,
                 "variants": variants,
                 "agent_policy": raw_pol,
