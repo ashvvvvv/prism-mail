@@ -241,34 +241,58 @@ def test_expiry_disable_and_rotation(site):
         assert web.post("/oauth/token", data=form).status_code == 400
 
 
-def test_gemini_six_callbacks_and_long_state(site, monkeypatch):
+@pytest.mark.parametrize("connector_id, public_origin", [
+    ("123456-mail_example_com", ORIGIN),
+    ("1a2b3c4d5e6f7890abcdef01", ORIGIN),
+    ("abcde0123456789abcdef012", ORIGIN + ":443"),
+])
+def test_gemini_six_callbacks_and_long_state(site, monkeypatch, connector_id, public_origin):
     _, uid = site
     monkeypatch.delenv("PRISM_MCP_OAUTH_REDIRECT_URIS")
     monkeypatch.setenv("PRISM_MCP_OAUTH_GEMINI", "1")
-    app = FastAPI()
+    monkeypatch.setenv("PRISM_PUBLIC_ORIGIN", public_origin)
+    app = FastAPI(lifespan=fx.main._app_lifespan)
     auth.register_auth_middleware_and_routes(app)
+    app.router.routes.append(Route("/mcp", endpoint=fx.main.mcp_asgi_app))
     callbacks = [
-        f"https://oauth-redirect{suffix}.googleusercontent.com/{path}/user_bound_custom-mcp-123456-mail_example_com"
+        f"https://oauth-redirect{suffix}.googleusercontent.com/{path}/user_bound_custom-mcp-{connector_id}"
         for suffix in ("", "-test", "-sandbox") for path in ("r", "a")
     ]
-    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as web, dbm.SessionLocal() as db:
-        web.cookies.set(auth.COOKIE_NAME, auth.create_session_token(db.get(dbm.User, uid)))
+    password = secrets.token_urlsafe(24)
+    with dbm.SessionLocal() as db:
+        db.get(dbm.User, uid).password_hash = auth.hash_password(password)
+        db.commit()
+    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as web:
+        assert web.get(oauth.RESOURCE_METADATA + "/mcp").json()["resource"] == RESOURCE
         for bad in (
             callbacks[0].replace(".com/", ".com.other.example/"),
             callbacks[0].replace("/r/", "/other/"),
+            callbacks[0].replace("https://", "http://"), callbacks[0] + "#fragment",
             callbacks[0] + "?next=elsewhere", callbacks[0] + "/../other", CALLBACK,
         ):
-            assert web.post("/oauth/register", json={"redirect_uris": callbacks + [bad]}).status_code == 400
+            rejected = web.post("/oauth/register", json={"redirect_uris": callbacks + [bad]})
+            assert rejected.status_code == 400 and rejected.json()["error"] == "invalid_redirect_uri"
         result = web.post("/oauth/register", json={
             "client_name": "Google", "redirect_uris": callbacks, "response_types": ["code"],
             "grant_types": ["authorization_code", "refresh_token"], "token_endpoint_auth_method": "client_secret_post",
         })
         assert result.status_code == 201, result.text
+        assert result.json()["redirect_uris"] == callbacks
         client = {k: result.json()[k] for k in ("client_id", "client_secret")}
-        query = {**params(client), "redirect_uri": callbacks[0], "state": "z" * 2048}
+        query = {**params(client), "redirect_uri": callbacks[0], "state": "z" * 2048 + "/+=&"}
         query.pop("scope")
         query.pop("resource")
-        response = web.get("/oauth/authorize", params=query)
+        start = web.get("/oauth/authorize", params=query)
+        assert start.status_code == 302
+        target = parse_qs(urlsplit(start.headers["location"]).query)["next"][0]
+        login = web.post("/api/auth/login", headers=fx.CSRF_HEADERS, json={
+            "username": "oauth-test", "password": password, "next": target,
+        })
+        assert login.status_code == 200 and login.json()["redirect"] == target
+        # Even a valid Google relay for a different connector is not registered to this client.
+        other = callbacks[0].replace(connector_id, "fedcba9876543210fedcba98")
+        assert web.get("/oauth/authorize", params={**query, "redirect_uri": other}).status_code == 400
+        response = web.get(login.json()["redirect"])
         assert response.status_code == 200
         nonce = re.search(r'name="ticket" value="([^"]+)"', response.text)[1]
         redirect = decide(web, nonce).headers["location"]
@@ -278,7 +302,34 @@ def test_gemini_six_callbacks_and_long_state(site, monkeypatch):
         form = dict(**client, grant_type="authorization_code", code=fields["code"][0],
                     code_verifier=VERIFIER, redirect_uri=callbacks[0])
         assert web.post("/oauth/token", data={**form, "redirect_uri": callbacks[1]}).status_code == 400
-        assert web.post("/oauth/token", data=form).status_code == 200
+        issued = web.post("/oauth/token", data=form)
+        assert issued.status_code == 200
+        token = issued.json()["access_token"]
+        web.cookies.clear()
+        init = rpc._rpc_post(web, token, "initialize", {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test-connector", "version": "1"},
+        })
+        assert init.status_code == 200, init.text
+        assert init.json()["result"]["protocolVersion"] == "2025-11-25"
+        listed = rpc._rpc_post(web, token, "tools/list", {}, extra_headers={
+            "Origin": ORIGIN, "MCP-Protocol-Version": "2025-11-25",
+        })
+        assert listed.status_code == 200, listed.text
+        assert {t["name"] for t in listed.json()["result"]["tools"]} == oauth.READ_TOOLS
+        assert rpc._tool_payload(rpc._call_mcp_tool(web, token, "list_mailboxes"))["total"] == 0
+
+
+def test_gemini_hex_callback_requires_opt_in_and_exact_format(site, monkeypatch):
+    prefix = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-"
+    connector_id = "abcdef0123456789abcdef01"
+    assert not oauth.configured_server().accepts(prefix + connector_id)
+    monkeypatch.setenv("PRISM_MCP_OAUTH_GEMINI", "1")
+    server = oauth.configured_server()
+    assert server.accepts(prefix + connector_id)
+    for bad in (connector_id[:-1], connector_id + "0", connector_id[:-1] + "g",
+                connector_id.upper(), connector_id + "-extra"):
+        assert not server.accepts(prefix + bad)
 
 
 def test_registration_limits_and_unauthenticated_discovery(site):
