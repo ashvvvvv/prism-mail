@@ -41,7 +41,14 @@ SCOPE = "mcp"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 86400
 CLIENT_TTL = 90 * 86400
+CLIENT_RENEW_THRESHOLD = 86400
+IDLE_CLIENT_GRACE = 600
 MAX_CLIENTS = 1024
+MAX_REGISTER_ATTEMPTS = 24
+CLIENT_FIELDS = {
+    "client_id", "client_secret", "client_secret_expires_at", "grant_types",
+    "token_endpoint_auth_method", "redirect_uris", "scope",
+}
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource"
 SERVER_METADATA = "/.well-known/oauth-authorization-server"
 PUBLIC_PATHS = frozenset({
@@ -91,17 +98,29 @@ def _https(url: str) -> bool:
     )
 
 
+def _user_theme(user: User) -> str:
+    cfg = user.settings or {}
+    mode = cfg.get("color_mode")
+    if mode not in ("light", "dark", "system"):
+        variants = cfg.get("ui_variants")
+        mode = variants.get("color_mode") if isinstance(variants, dict) else None
+    return mode if mode in ("light", "dark", "system") else "system"
+
+
 def configured_server():
     gemini = os.getenv("PRISM_MCP_OAUTH_GEMINI", "") == "1"
     allowed = {v.strip() for v in os.getenv("PRISM_MCP_OAUTH_REDIRECT_URIS", "").split(",") if v.strip()}
     if not (allowed or gemini):
         return None
-    issuer = os.getenv("PRISM_PUBLIC_ORIGIN", "").strip().rstrip("/")
-    if not _https(issuer) or urlsplit(issuer).path:
+    raw_issuer = os.getenv("PRISM_PUBLIC_ORIGIN", "").strip().rstrip("/")
+    if not _https(raw_issuer) or urlsplit(raw_issuer).path:
         raise ValueError("MCP OAuth requires one HTTPS origin in PRISM_PUBLIC_ORIGIN")
     if not all(_https(uri) and urlsplit(uri).path for uri in allowed):
         raise ValueError("PRISM_MCP_OAUTH_REDIRECT_URIS requires exact HTTPS callback URLs")
-    return McpOAuth(issuer.lower(), allowed, gemini)
+    parts = urlsplit(raw_issuer.lower())
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else (parts.hostname or "")
+    issuer = f"https://{host}:{parts.port}" if parts.port not in (None, 443) else f"https://{host}"
+    return McpOAuth(issuer, allowed, gemini)
 
 
 class McpOAuth:
@@ -161,7 +180,7 @@ class McpOAuth:
             except (ValueError, RecursionError):
                 return _error("invalid_client_metadata")
             urls = data.get("redirect_uris") if isinstance(data, dict) else None
-            if not isinstance(urls, list) or not 1 <= len(urls) <= 8 or not all(
+            if not isinstance(urls, list) or not 1 <= len(urls) <= 16 or not all(
                 isinstance(u, str) and self.accepts(u) for u in urls
             ):
                 return _error("invalid_redirect_uri")
@@ -210,19 +229,49 @@ class McpOAuth:
 
         def save():
             # Keep only the registration fields needed for client authentication.
-            record = client.model_dump_json(include={
-                "client_id", "client_secret", "client_secret_expires_at", "grant_types",
-                "token_endpoint_auth_method", "redirect_uris", "scope",
-            })
+            record = client.model_dump_json(include=CLIENT_FIELDS)
+            now = int(time.time())
             with SessionLocal() as db:
-                db.execute(delete(Client).where(Client.expires_at <= int(time.time())))
-                if (db.scalar(select(func.count(Client.id))) or 0) >= MAX_CLIENTS:
-                    db.commit()
-                    raise RegistrationError("invalid_client_metadata")
+                db.execute(delete(Grant).where(Grant.expires_at <= now))
+                db.execute(delete(Client).where(Client.expires_at <= now))
+                active = db.scalar(select(func.count(Client.id))) or 0
+                if active >= MAX_CLIENTS:
+                    excess = active - MAX_CLIENTS + 1
+                    used_ids = select(Grant.client_id).distinct()
+                    idle_ids = list(db.scalars(
+                        select(Client.id)
+                        .where(
+                            Client.id.not_in(used_ids),
+                            Client.expires_at <= now + CLIENT_TTL - IDLE_CLIENT_GRACE,
+                        )
+                        .order_by(Client.expires_at.asc())
+                        .limit(excess)
+                    ))
+                    if idle_ids:
+                        db.execute(delete(Client).where(Client.id.in_(idle_ids)))
+                    if (db.scalar(select(func.count(Client.id))) or 0) >= MAX_CLIENTS:
+                        db.commit()
+                        raise RegistrationError("invalid_client_metadata")
                 db.add(Client(id=client.client_id, metadata_enc=encrypt_secret(record),
                               expires_at=client.client_secret_expires_at))
                 db.commit()
         await run_in_threadpool(save)
+
+    def _touch_client(self, db, client_id: str, now: int) -> None:
+        # Slide active client expiry (at most once/day) so connectors do not break at 90d.
+        row = db.get(Client, client_id)
+        if not row or row.expires_at <= now:
+            return
+        target = now + CLIENT_TTL
+        if row.expires_at >= target - CLIENT_RENEW_THRESHOLD:
+            return
+        data = decrypt_secret(row.metadata_enc)
+        if not data:
+            return
+        info = OAuthClientInformationFull.model_validate_json(data)
+        info.client_secret_expires_at = target
+        row.metadata_enc = encrypt_secret(info.model_dump_json(include=CLIENT_FIELDS))
+        row.expires_at = target
 
     def _client(self, client_id):
         with SessionLocal() as db:
@@ -270,6 +319,7 @@ class McpOAuth:
             if not user or not user.is_active:
                 return _error("access_denied", 403)
             name = user.username
+            theme = _user_theme(user)
             db.execute(delete(Grant).where(Grant.expires_at <= now))
             db.add(Grant(
                 user_id=user.id, credentials_hash=_credentials(user), resource=self.resource,
@@ -280,24 +330,45 @@ class McpOAuth:
             db.commit()
 
         # No JS, third-party content, client-supplied branding, or bearer tokens.
+        # Tokens match /account; omit form-action so browsers allow the 303 callback redirect.
         return HTMLResponse(f"""<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN" data-theme="{theme}"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>只读授权 · PrismMail</title>
 <style>
-:root{{color-scheme:light dark}}
-body{{max-width:32rem;margin:10vh auto;padding:1.4rem;font:1rem/1.65 system-ui;color:#192843}}
-h1{{font-size:1.5rem;line-height:1.25;text-wrap:balance}}code{{overflow-wrap:anywhere}}form{{display:flex;gap:1rem}}
-button{{font:inherit;padding:.5rem 1rem;border:0;border-radius:.6rem;cursor:pointer}}
-button[value=allow]{{background:#1557b5;color:white}}
-@media(prefers-color-scheme:dark){{body{{background:#111318;color:#e6eaf2}}button[value=deny]{{background:#252a34;color:#e6eaf2}}button[value=allow]{{background:#2563eb}}}}
+:root{{color-scheme:light dark;--bg:#f7f7f5;--surface:#ffffff;--sunken:#efefec;--hover:rgba(24,24,32,.05);--text:#18181b;--text-2:#52525b;--muted:#71717a;--line:rgba(24,24,32,.09);--line-strong:rgba(24,24,32,.17);--accent:#3355e0;--btn-bg:#18181b;--btn-ink:#fafafa;--shadow:0 1px 2px rgba(0,0,0,.04),0 12px 32px rgba(0,0,0,.08);--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--bg:#0f0f11;--surface:#18181b;--sunken:#1e1e22;--hover:rgba(255,255,255,.06);--text:#ececee;--text-2:#b3b3ba;--muted:#8d8d96;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.16);--accent:#8fa3ff;--btn-bg:#ececee;--btn-ink:#111113;--shadow:0 0 0 1px rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.5)}}}}
+:root[data-theme="dark"]{{--bg:#0f0f11;--surface:#18181b;--sunken:#1e1e22;--hover:rgba(255,255,255,.06);--text:#ececee;--text-2:#b3b3ba;--muted:#8d8d96;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.16);--accent:#8fa3ff;--btn-bg:#ececee;--btn-ink:#111113;--shadow:0 0 0 1px rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.5)}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:max(24px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:var(--bg);color:var(--text);font:14.5px/1.6 var(--sans);-webkit-font-smoothing:antialiased}}
+.card{{width:100%;max-width:448px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px;box-shadow:var(--shadow)}}
+.brand{{display:flex;align-items:center;gap:10px;margin-bottom:20px}}
+.mark{{width:20px;height:20px;border-radius:6px;flex:none;background:conic-gradient(from 210deg,#6d83f2,#43b6c9,#9a7cf0,#e88ab0,#6d83f2)}}
+.bname{{font-weight:650;font-size:15px;letter-spacing:-.01em}}.bsub{{color:var(--muted);font-size:13.5px}}
+h1{{margin:0 0 12px;font-size:20px;font-weight:650;line-height:1.25;letter-spacing:-.015em;text-wrap:balance}}
+p{{margin:0 0 12px;color:var(--text-2)}}
+.tag{{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;background:var(--sunken);color:var(--text);font-size:13px;font-weight:500}}
+.lbl{{margin:16px 0 6px;font-size:12.5px;color:var(--muted)}}
+.code{{margin:0 0 14px;padding:12px 14px;background:var(--sunken);border-radius:10px;color:var(--text);font:12.5px/1.6 var(--mono);overflow-wrap:anywhere;word-break:break-all}}
+.note{{margin:0 0 22px;font-size:12.5px;color:var(--muted);line-height:1.5}}
+form{{display:flex;justify-content:flex-end;gap:10px}}
+button{{height:38px;padding:0 16px;border-radius:8px;border:1px solid transparent;font:500 14px/1 var(--sans);cursor:pointer;transition:opacity .15s,background .15s}}
+button:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+button[value=deny]{{background:transparent;color:var(--text);border-color:var(--line-strong)}}
+button[value=deny]:hover{{background:var(--hover)}}
+button[value=allow]{{background:var(--btn-bg);color:var(--btn-ink)}}
+button[value=allow]:hover{{opacity:.88}}
+@media(max-width:480px){{.card{{padding:22px 18px}}form button{{flex:1 1 0}}}}
 </style>
-<main><strong>PrismMail</strong><h1>允许此应用读取邮件吗？</h1>
-<p>当前账号 <b>{html.escape(name)}</b>。授权后，应用可列出邮箱、搜索和阅读邮件，包括邮件中的验证码和登录链接。
-范围受账号的邮箱白名单限制。应用无法更改邮件、发信、开通邮箱或触发外部同步。</p>
-<p>请核对应用的回调地址，确认是你发起的连接。</p>
-<p><code>{html.escape(callback)}</code></p>
-<p>授权最长有效 30 天，可在「账户与 MCP」中提前撤销。</p>
+<main class="card">
+<div class="brand"><span class="mark" aria-hidden="true"></span><span class="bname">PrismMail</span><span class="bsub">只读授权</span></div>
+<h1>允许此应用读取邮件吗？</h1>
+<p>当前账号 <span class="tag">@{html.escape(name)}</span>。授权后，应用可列出邮箱、搜索和阅读邮件，包括邮件中的验证码和登录链接。</p>
+<p>范围受账号的邮箱白名单限制。应用无法更改邮件、发信、开通邮箱或触发外部同步。</p>
+<p class="lbl">回调地址（请确认是你发起的连接）</p>
+<div class="code">{html.escape(callback)}</div>
+<p class="note">授权最长 30 天有效，可在「账户与 MCP」中提前撤销。</p>
 <form method="post" action="{APPROVE_PATH}">
 <input type="hidden" name="ticket" value="{ticket}">
 <button name="decision" value="deny">拒绝</button>
@@ -333,6 +404,8 @@ button[value=allow]{{background:#1557b5;color:white}}
                 }, synchronize_session=False)
             if changed != 1:
                 return _error("access_denied", 403)
+            if decision == "allow":
+                self._touch_client(db, grant.client_id, now)
             db.commit()
         return RedirectResponse(callback + "?" + urlencode(fields), status_code=303)
 
@@ -412,6 +485,7 @@ button[value=allow]{{background:#1557b5;color:white}}
             )).rowcount
             if changed != 1:
                 return None
+            self._touch_client(db, client.client_id, now)
             db.commit()
             return OAuthToken(access_token=access, refresh_token=refresh, scope=SCOPE,
                               expires_in=expires - now)

@@ -47,7 +47,7 @@ Gemini 选项只允许 Google 正式、测试及沙箱回调域名下符合 `/r/
 
 - 授权范围 `mcp` 仅开放 `list_mailboxes`、`search_mails` 和 `read_mail`。每次调用均执行现有账号归属和白名单检查。禁止外部实时同步、其他 MCP 工具和 REST 接口。
 - 未认证请求 `/mcp` 应返回 401。检查 `WWW-Authenticate` 中的 `resource_metadata` 地址及 `/.well-known/oauth-authorization-server`，两处均应无需登录便返回 200 JSON。
-- 仅支持动态注册、`client_secret_post` 和授权码配合 PKCE S256。确认页 5 分钟有效，一次性授权码 90 秒有效。访问令牌最长 1 小时，刷新时替换旧访问令牌。刷新令牌固定，授权最长 30 天，并受注册凭据 90 天有效期限制。
+- 仅支持动态注册、`client_secret_post` 和授权码配合 PKCE S256。确认页 5 分钟有效，一次性授权码 90 秒有效。访问令牌最长 1 小时，刷新时替换旧访问令牌。刷新令牌固定，授权最长 30 天；注册凭据闲置 90 天过期，正常授权或刷新时会自动顺延。
 - 配置不匹配时检查 HTTPS、Host 和回调地址。Gemini 的可用地区、账号限制与界面名称请以 [Google 帮助](https://support.google.com/gemini/answer/17209137?hl=en) 为准。另见 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth?hl=zh-cn) 与 [MCP 授权规范](https://modelcontextprotocol.io/specification/latest/basic/authorization)。
 
 ### 1.2 8 个核心 MCP 工具

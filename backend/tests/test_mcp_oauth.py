@@ -288,7 +288,7 @@ def test_registration_limits_and_unauthenticated_discovery(site):
     assert web.get(oauth.RESOURCE_METADATA + "/mcp").status_code == 200
     assert web.get(oauth.SERVER_METADATA).status_code == 200
     assert web.post("/oauth/register", content=b"X" * 20000).status_code == 413
-    for _ in range(auth.MAX_FAILED_ATTEMPTS):
+    for _ in range(oauth.MAX_REGISTER_ATTEMPTS):
         web.post("/oauth/register", json={})
     assert web.post("/oauth/register", json={"redirect_uris": [CALLBACK]}).status_code == 429
 
@@ -355,16 +355,37 @@ def test_registration_respects_max_clients_cap(site, monkeypatch):
     web, _ = site
     monkeypatch.setattr(oauth, "MAX_CLIENTS", 1)
     first = register(web)
+    # Fresh ungranted client within grace window is protected
     blocked = web.post("/oauth/register", json={
         "redirect_uris": [CALLBACK], "token_endpoint_auth_method": "client_secret_post",
     })
     assert blocked.status_code == 400
     assert blocked.json()["error"] == "invalid_client_metadata"
+    # Idle ungranted client past grace window is evicted (prevents 90d pool exhaustion DoS)
     with dbm.SessionLocal() as db:
         row = db.get(oauth.Client, first["client_id"])
+        row.expires_at = int(time.time()) + oauth.CLIENT_TTL - oauth.IDLE_CLIENT_GRACE - 10
+        db.commit()
+    second = register(web)
+    assert second["client_id"] != first["client_id"]
+    with dbm.SessionLocal() as db:
+        assert db.get(oauth.Client, first["client_id"]) is None
+    # Active client with a live Grant is NOT evicted even past grace window
+    issue(web, second)
+    with dbm.SessionLocal() as db:
+        row = db.get(oauth.Client, second["client_id"])
+        row.expires_at = int(time.time()) + oauth.CLIENT_TTL - oauth.IDLE_CLIENT_GRACE - 10
+        db.commit()
+    still_blocked = web.post("/oauth/register", json={
+        "redirect_uris": [CALLBACK], "token_endpoint_auth_method": "client_secret_post",
+    })
+    assert still_blocked.status_code == 400
+    # Once actually expired, new registration succeeds
+    with dbm.SessionLocal() as db:
+        row = db.get(oauth.Client, second["client_id"])
         row.expires_at = int(time.time()) - 1
         db.commit()
-    assert register(web)["client_id"] != first["client_id"]
+    assert register(web)["client_id"] != second["client_id"]
 
 
 def test_cors_middleware_excludes_oauth_and_well_known():
@@ -398,4 +419,64 @@ def test_cors_middleware_excludes_oauth_and_well_known():
             assert "access-control-allow-credentials" not in res.headers
         api_res = client.get("/api/ping", headers={"Origin": third_party})
         assert api_res.headers.get("access-control-allow-origin") == third_party
+
+
+def test_sliding_client_renewal_on_authorize_and_refresh(site):
+    web, _ = site
+    client = register(web)
+    old_exp = int(time.time()) + 5 * 86400
+    with dbm.SessionLocal() as db:
+        row = db.get(oauth.Client, client["client_id"])
+        row.expires_at = old_exp
+        db.commit()
+    pair = issue(web, client)
+    server = oauth.configured_server()
+    refreshed_info = server._client(client["client_id"])
+    assert refreshed_info.client_secret_expires_at > old_exp + 30 * 86400
+    # Also slide on refresh_token
+    older_exp = int(time.time()) + 10 * 86400
+    with dbm.SessionLocal() as db:
+        row = db.get(oauth.Client, client["client_id"])
+        row.expires_at = older_exp
+        db.commit()
+    r = web.post("/oauth/token", data=dict(**client, grant_type="refresh_token", refresh_token=pair["refresh_token"]))
+    assert r.status_code == 200, r.text
+    assert server._client(client["client_id"]).client_secret_expires_at > older_exp + 30 * 86400
+
+
+def test_default_443_port_and_unknown_well_known_404(site, monkeypatch):
+    web, _ = site
+    web.cookies.clear()
+    assert web.get(oauth.SERVER_METADATA, headers={"Host": "mail.example.com:443"}).status_code == 200
+    for unknown in ("/.well-known/openid-configuration", "/.well-known/oauth-protected-resource/mcp/"):
+        r = web.get(unknown)
+        assert r.status_code == 404 and r.json()["error"] == "not_found"
+    monkeypatch.setenv("PRISM_PUBLIC_ORIGIN", "https://mail.example.com:443")
+    srv = oauth.configured_server()
+    assert srv.issuer == "https://mail.example.com" and srv.host == "mail.example.com"
+
+
+def test_consent_theme_and_oauth_audit_log(site):
+    import json
+    import mcp_server
+    web, uid = site
+    with dbm.SessionLocal() as db:
+        user = db.get(dbm.User, uid)
+        user.settings = {"color_mode": "dark"}
+        db.commit()
+    client = register(web)
+    consent = web.get("/oauth/authorize", params=params(client))
+    assert consent.status_code == 200
+    assert 'data-theme="dark"' in consent.text
+    assert 'form-action' not in consent.headers.get("content-security-policy", "")
+    token = issue(web, client)["access_token"]
+    audit_path = mcp_server.get_audit_log_path()
+    before = open(audit_path, encoding="utf-8").read().splitlines() if __import__("os").path.exists(audit_path) else []
+    assert rpc._tool_payload(rpc._call_mcp_tool(web, token, "list_mailboxes"))["total"] == 0
+    blocked = rpc._call_mcp_tool(web, token, "create_draft")
+    assert "read-only" in rpc._tool_error_text(blocked)
+    after = [json.loads(ln) for ln in open(audit_path, encoding="utf-8").read().splitlines()[len(before):] if ln.strip()]
+    assert any(e["action"] == "list_mailboxes" and e["transport"] == "mcp_oauth" and e["policy_decision"] == "allow" for e in after)
+    assert any(e["action"] == "create_draft" and e["transport"] == "mcp_oauth" and e["policy_decision"] == "deny" and e["error_code"] == "OAUTH_READ_ONLY" for e in after)
+
 

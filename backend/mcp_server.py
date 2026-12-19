@@ -130,9 +130,10 @@ def write_agent_audit_log(
     Append a structured audit event to `DATA_DIR/agent_audit.jsonl` (0600 permissions).
     Strictly omits tokens, API keys, raw email/attachment bodies, links, and OTP codes.
     """
+    eff_transport = "mcp_oauth" if (transport == "mcp" and mcp_oauth.READ_ONLY.get()) else transport
     record: Dict[str, Any] = {
         "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "transport": transport,
+        "transport": eff_transport,
         "user_id": user_id,
         "action": action,
         "status": status,
@@ -911,6 +912,14 @@ class PrismMCPServer(MCPServer):
     async def call_tool(self, name, arguments, context=None):
         # A client may call a tool without first requesting tools/list.
         if mcp_oauth.READ_ONLY.get() and name not in mcp_oauth.READ_TOOLS:
+            write_agent_audit_log(
+                action=str(name)[:80],
+                status="error",
+                policy_decision="deny",
+                transport="mcp_oauth",
+                user_id=MCP_CURRENT_USER_ID.get(),
+                error_code="OAUTH_READ_ONLY",
+            )
             raise ToolError("MCP OAuth access is read-only.")
         return await super().call_tool(name, arguments, context)
 

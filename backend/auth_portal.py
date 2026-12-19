@@ -240,7 +240,11 @@ def verify_password(plain: str, stored: str) -> bool:
 _DUMMY_PASSWORD_HASH = hash_password("PrismConstantTimeDummy#2026")
 
 
-def _acquire_auth_attempt(bucket_key: str, detail_msg: str = "登录尝试过于频繁，请 5 分钟后再试") -> None:
+def _acquire_auth_attempt(
+    bucket_key: str,
+    detail_msg: str = "登录尝试过于频繁，请 5 分钟后再试",
+    max_attempts: int = MAX_FAILED_ATTEMPTS,
+) -> None:
     now = time.time()
     with _RATE_LIMIT_LOCK:
         if len(_FAILED_LOGINS) > 2048:
@@ -252,7 +256,7 @@ def _acquire_auth_attempt(bucket_key: str, detail_msg: str = "登录尝试过于
                 _FAILED_LOGINS.pop(k, None)
 
         recent = [ts for ts in _FAILED_LOGINS.get(bucket_key, []) if now - ts < LOCKOUT_WINDOW_SECONDS]
-        if len(recent) >= MAX_FAILED_ATTEMPTS:
+        if len(recent) >= max_attempts:
             _FAILED_LOGINS[bucket_key] = recent
             _FAILED_LOGINS.move_to_end(bucket_key)
             raise HTTPException(status_code=429, detail=detail_msg)
@@ -1216,7 +1220,15 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         oauth.install(app, COOKIE_NAME)
 
     def on_oauth_origin(request: Request) -> bool:
-        return oauth is not None and _is_https(request) and request.headers.get("host", "").lower() == oauth.host
+        if oauth is None or not _is_https(request):
+            return False
+        parsed = _parse_host_header(request.headers.get("host", ""))
+        if not parsed:
+            return False
+        host, port = parsed
+        host_fmt = f"[{host}]" if ":" in host else host
+        req_host = f"{host_fmt}:{port}" if port not in (None, 443) else host_fmt
+        return req_host == oauth.host
 
     @app.middleware("http")
     async def auth_gate_middleware(request: Request, call_next):
@@ -1244,13 +1256,21 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
                 # These endpoints authenticate OAuth clients, never browser cookies.
                 if path == "/oauth/register" and request.method == "POST":
                     try:
-                        _acquire_auth_attempt("mcp-register:" + _client_ip(request))
+                        _acquire_auth_attempt(
+                            "mcp-register:" + _client_ip(request),
+                            max_attempts=mcp_oauth.MAX_REGISTER_ATTEMPTS,
+                        )
                     except HTTPException:
                         return await _finish(JSONResponse(
                             {"error": "temporarily_unavailable"}, status_code=429,
                             headers={"Retry-After": str(LOCKOUT_WINDOW_SECONDS)},
                         ))
                 return await _finish(await call_next(request))
+
+        if oauth and path.startswith("/.well-known/"):
+            if not on_oauth_origin(request):
+                return await _finish(JSONResponse({"error": "invalid_request"}, status_code=400))
+            return await _finish(JSONResponse({"error": "not_found"}, status_code=404))
 
         if _is_mcp_path(path):
             origin_hdr = request.headers.get("origin")
