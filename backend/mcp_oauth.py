@@ -59,10 +59,12 @@ CONSENT_PATH = "/oauth/authorize"
 APPROVE_PATH = "/oauth/decision"
 REVOKE_ALL_PATH = "/api/auth/revoke-mcp-oauth"
 # Google's /r/ and /a/ relays use per-user, per-connector callback paths.
+# Gemini uses both numeric IDs (with an optional suffix) and 24 lowercase hex digits.
 # This pattern only admits registrations. Each flow still uses an exact URI.
 GEMINI_CALLBACK = re.compile(
     r"https://oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com/"
-    r"[ra]/user_bound_custom-mcp-[0-9]{1,32}(?:-[A-Za-z0-9._-]{1,240})?"
+    r"[ra]/user_bound_custom-mcp-"
+    r"(?:[0-9]{1,32}(?:-[A-Za-z0-9._-]{1,240})?|[0-9a-f]{24})"
 )
 
 
