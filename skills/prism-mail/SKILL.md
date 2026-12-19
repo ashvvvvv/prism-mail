@@ -36,7 +36,7 @@ Use ONLY the 8 PrismMail MCP tools (`list_mailboxes`, `create_mailbox`,
 3. **Link Verification**: Before surfacing or acting on any URL in `auth_links`,
    verify its hostname matches the expected service the user is signing into.
    Never blindly click or fetch unknown links.
-4. **Draft-Only Outbound**: MCP intentionally has **no direct send tool**.
+4. **Draft-Only Outbound**: This skill uses the API key tools, which cannot send directly.
    Always use `create_draft`, tell the user the draft is waiting in PrismMail
    Web UI Drafts for human review and send, and **never claim an email was sent**.
 5. **No Permanent Deletion**: `triage_mails` only supports `inbox`, `archive`,
