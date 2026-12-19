@@ -35,6 +35,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool, ToolAnnotations
 
+import mcp_oauth
 from agent_sanitizer import (
     clean_html_to_visible_text,
     extract_visible_links,
@@ -226,6 +227,8 @@ def _resolve_user_context_sync(explicit_uid: Optional[int]) -> Tuple[int, bool, 
             raise PermissionError("UNAUTHORIZED: User account not initialized or disabled.")
         adm = is_user_admin(user)
         policy = compute_effective_agent_policy(user)
+        if mcp_oauth.READ_ONLY.get():
+            policy.update(allow_triage=False, allow_provision=False, allow_sync=False, allow_send=False)
         return int(user.id), adm, policy
 
 
@@ -896,12 +899,20 @@ class PrismMCPServer(MCPServer):
 
         visible: list[MCPTool] = []
         for t in all_tools:
+            if mcp_oauth.READ_ONLY.get() and t.name not in mcp_oauth.READ_TOOLS:
+                continue
             if t.name == "create_mailbox" and not pol.get("allow_provision", False):
                 continue
             if t.name in ("triage_mails", "create_draft") and not pol.get("allow_triage", True):
                 continue
             visible.append(t)
         return visible
+
+    async def call_tool(self, name, arguments, context=None):
+        # A client may call a tool without first requesting tools/list.
+        if mcp_oauth.READ_ONLY.get() and name not in mcp_oauth.READ_TOOLS:
+            raise ToolError("MCP OAuth access is read-only.")
+        return await super().call_tool(name, arguments, context)
 
 
 # Backwards-compatible alias in case external callers inspect `FastMCP`

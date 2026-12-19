@@ -152,6 +152,34 @@ def _sync_user_api_key_hash(mapper, connection, target):
     if getattr(target, "is_active", None) is None:
         target.is_active = True
 
+class McpOAuthClient(Base):
+    __tablename__ = "mcp_oauth_clients"
+
+    id = Column(String(36), primary_key=True)
+    metadata_enc = Column(Text, nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
+class McpOAuthGrant(Base):
+    """One consent transaction becomes one code, then one revocable token pair."""
+    __tablename__ = "mcp_oauth_grants"
+
+    id = Column(Integer, primary_key=True)
+    client_id = Column(String(36), ForeignKey("mcp_oauth_clients.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credentials_hash = Column(String(64), nullable=False)
+    resource = Column(Text, nullable=False)
+    redirect_uri = Column(Text, nullable=False)
+    state = Column(Text)
+    challenge = Column(String(43))
+    consent_hash = Column(String(64), unique=True)
+    code_hash = Column(String(64), unique=True)
+    access_hash = Column(String(64), unique=True)
+    refresh_hash = Column(String(64), unique=True)
+    access_expires_at = Column(Integer)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
 class Domain(Base):
     """下属绑定的独立域名"""
     __tablename__ = "domains"
