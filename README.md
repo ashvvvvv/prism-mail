@@ -174,7 +174,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 
 ## Agent API
 
-使用 Gemini 网页版等需要 OAuth 的 MCP 客户端时，管理员可启用[只读 OAuth 授权](./AGENT_API.md#oauth-mcp)。用户在邮局确认后即可列出邮箱、搜索和阅读邮件，无需将长期 API 密钥交给客户端。默认关闭，原有 API Key 配置继续有效。
+使用 Gemini 网页版等需要 OAuth 的 MCP 客户端时，管理员可启用 [MCP OAuth 授权](./AGENT_API.md#oauth-mcp)。默认仅可列出邮箱、搜索和阅读邮件，无需交出长期 API 密钥。Gemini 直发需管理员单独启用并由用户在连接时明确勾选。逐封确认由 Gemini 提供，邮局收到有效调用后会立即发送。既有授权和 API Key 权限保持不变。
 
 REST 自动化接口使用 `Authorization: Bearer <API_KEY>`（或 `X-API-Key`）鉴权，密钥可在工作台「设置 → API 密钥」或 `/account` 页面查看与轮换。完整参数与返回结构请参阅 [AGENT_API.md](./AGENT_API.md)，运行实例亦提供 `/docs`（OpenAPI）与 `GET /api/agent/spec`。
 
