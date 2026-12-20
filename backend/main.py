@@ -4237,6 +4237,8 @@ def deliver_and_record_outbound_mail(
     body_html: str,
     attachments: Optional[List[OutboundAttachmentInput]] = None,
     sender_name: Optional[str] = None,
+    *,
+    require_smtp: bool = False,
 ) -> Mail:
     sender_addr = mailbox.address
     recipient_addr = (recipient_addr or "").strip()
@@ -4308,6 +4310,8 @@ def deliver_and_record_outbound_mail(
         })
 
     ext_pwd = mailbox.get_auth_password()
+    if require_smtp and mailbox.is_external and not (mailbox.smtp_host and ext_pwd):
+        raise HTTPException(status_code=400, detail="外部邮箱未配置 SMTP 发信服务")
     if mailbox.is_external and mailbox.smtp_host and ext_pwd:
         try:
             smtp_port = int(mailbox.smtp_port or 465)
@@ -4336,7 +4340,7 @@ def deliver_and_record_outbound_mail(
             with smtplib.SMTP("127.0.0.1", 25, local_hostname=sender_domain, timeout=15) as s:
                 s.send_message(msg, from_addr=sender_addr, to_addrs=[rcpt_email])
         except Exception as e:
-            if os.environ.get("PRISM_DEV_ALLOW_LOCAL_SAVE", "").strip() != "1":
+            if require_smtp or os.environ.get("PRISM_DEV_ALLOW_LOCAL_SAVE", "").strip() != "1":
                 raise HTTPException(status_code=502, detail=f"本地 Postfix 投递失败: {e}")
             print(f"SMTP delivery notice (dev local save): {e}")
 

@@ -5,12 +5,14 @@ verification, token responses and revocation. PrismMail owns browser consent,
 the exact callback allowlist, grant storage and mailbox authorization.
 """
 from contextvars import ContextVar
+from dataclasses import dataclass
 import hashlib
 import html
 import os
 import re
 import secrets
 import time
+from typing import Callable
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Form, Request
@@ -35,8 +37,19 @@ from database import (
     decrypt_secret, encrypt_secret,
 )
 
-READ_ONLY = ContextVar("prism_oauth_read_only", default=False)
 READ_TOOLS = frozenset({"list_mailboxes", "search_mails", "read_mail"})
+
+
+@dataclass(frozen=True)
+class OAuthAccess:
+    user_id: int
+    allow_gemini_send: bool
+
+    def allows(self, name: str) -> bool:
+        return name in READ_TOOLS or (name == "send_mail" and self.allow_gemini_send)
+
+
+CURRENT_ACCESS: ContextVar[OAuthAccess | None] = ContextVar("prism_mcp_oauth_access", default=None)
 SCOPE = "mcp"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 86400
@@ -132,13 +145,21 @@ class McpOAuth:
         self.resource = issuer + "/mcp"
         self.allowed = allowed
         self.gemini = gemini
+        self.gemini_send = gemini and os.getenv("PRISM_MCP_OAUTH_GEMINI_SEND") == "1"
         self.challenge = f'Bearer resource_metadata="{issuer}{RESOURCE_METADATA}/mcp", scope="{SCOPE}"'
 
     def accepts(self, url: str) -> bool:
         return url in self.allowed or (self.gemini and GEMINI_CALLBACK.fullmatch(url) is not None)
 
-    def install(self, app: FastAPI, cookie_name: str):
+    def _send_enabled(self, callback: str) -> bool:
+        # Exact registered redirect already checked. Never grant send to a custom
+        # client based on its display name, request parameters or OAuth scope.
+        return (self.gemini_send and GEMINI_CALLBACK.fullmatch(callback) is not None
+                and urlsplit(callback).hostname == "oauth-redirect.googleusercontent.com")
+
+    def install(self, app: FastAPI, cookie_name: str, *, can_send: Callable[[User], bool]):
         self.cookie_name = cookie_name
+        self.can_send = can_send
         app.add_middleware(_OAuthBodyLimit)
 
         @app.get(RESOURCE_METADATA, include_in_schema=False)
@@ -322,6 +343,7 @@ class McpOAuth:
                 return _error("access_denied", 403)
             name = user.username
             theme = _user_theme(user)
+            offer_send = self._send_enabled(callback) and self.can_send(user)
             db.execute(delete(Grant).where(Grant.expires_at <= now))
             db.add(Grant(
                 user_id=user.id, credentials_hash=_credentials(user), resource=self.resource,
@@ -331,13 +353,16 @@ class McpOAuth:
             ))
             db.commit()
 
+        send_option = """
+<label class="optional"><input type="checkbox" name="send" value="1" autocomplete="off">
+<span><strong>同时允许 Gemini 直接发信</strong><br>勾选后，Gemini 可使用白名单内的邮箱向任意地址发信。请在 Gemini 逐封核对并确认。邮局收到有效请求就会发送，无法验证你是否点击过确认。</span></label>""" if offer_send else ""
         # No JS, third-party content, client-supplied branding, or bearer tokens.
         # Tokens match /account; omit form-action so browsers allow the 303 callback redirect.
         return HTMLResponse(f"""<!doctype html>
 <html lang="zh-CN" data-theme="{theme}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>只读授权 · PrismMail</title>
+<title>MCP 授权 · PrismMail</title>
 <style>
 :root{{color-scheme:light dark;--bg:#f7f7f5;--surface:#ffffff;--sunken:#efefec;--hover:rgba(24,24,32,.05);--text:#18181b;--text-2:#52525b;--muted:#71717a;--line:rgba(24,24,32,.09);--line-strong:rgba(24,24,32,.17);--accent:#3355e0;--btn-bg:#18181b;--btn-ink:#fafafa;--shadow:0 1px 2px rgba(0,0,0,.04),0 12px 32px rgba(0,0,0,.08);--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif}}
 @media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--bg:#0f0f11;--surface:#18181b;--sunken:#1e1e22;--hover:rgba(255,255,255,.06);--text:#ececee;--text-2:#b3b3ba;--muted:#8d8d96;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.16);--accent:#8fa3ff;--btn-bg:#ececee;--btn-ink:#111113;--shadow:0 0 0 1px rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.5)}}}}
@@ -354,7 +379,10 @@ p{{margin:0 0 12px;color:var(--text-2)}}
 .lbl{{margin:16px 0 6px;font-size:12.5px;color:var(--muted)}}
 .code{{margin:0 0 14px;padding:12px 14px;background:var(--sunken);border-radius:10px;color:var(--text);font:12.5px/1.6 var(--mono);overflow-wrap:anywhere;word-break:break-all}}
 .note{{margin:0 0 22px;font-size:12.5px;color:var(--muted);line-height:1.5}}
-form{{display:flex;justify-content:flex-end;gap:10px}}
+.optional{{display:flex;gap:10px;align-items:flex-start;padding:12px;margin-bottom:22px;background:var(--sunken);border-radius:10px;color:var(--text-2);cursor:pointer}}
+.optional input{{margin:4px 0 0;accent-color:var(--accent)}}
+.optional strong{{color:var(--text)}}
+.actions{{display:flex;justify-content:flex-end;gap:10px}}
 button{{height:38px;padding:0 16px;border-radius:8px;border:1px solid transparent;font:500 14px/1 var(--sans);cursor:pointer;transition:opacity .15s,background .15s}}
 button:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
 button[value=deny]{{background:transparent;color:var(--text);border-color:var(--line-strong)}}
@@ -364,24 +392,28 @@ button[value=allow]:hover{{opacity:.88}}
 @media(max-width:480px){{.card{{padding:22px 18px}}form button{{flex:1 1 0}}}}
 </style>
 <main class="card">
-<div class="brand"><span class="mark" aria-hidden="true"></span><span class="bname">PrismMail</span><span class="bsub">只读授权</span></div>
+<div class="brand"><span class="mark" aria-hidden="true"></span><span class="bname">PrismMail</span><span class="bsub">MCP 授权</span></div>
 <h1>允许此应用读取邮件吗？</h1>
 <p>当前账号 <span class="tag">@{html.escape(name)}</span>。授权后，应用可列出邮箱、搜索和阅读邮件，包括邮件中的验证码和登录链接。</p>
-<p>范围受账号的邮箱白名单限制。应用无法更改邮件、发信、开通邮箱或触发外部同步。</p>
+<p>默认只读，范围受邮箱白名单限制。应用无法修改已有邮件、开通邮箱或触发外部同步。</p>
 <p class="lbl">回调地址（请确认是你发起的连接）</p>
 <div class="code">{html.escape(callback)}</div>
 <p class="note">授权最长 30 天有效，可在「账户与 MCP」中提前撤销。</p>
 <form method="post" action="{APPROVE_PATH}">
 <input type="hidden" name="ticket" value="{ticket}">
+{send_option}
+<div class="actions">
 <button name="decision" value="deny">拒绝</button>
-<button name="decision" value="allow">允许只读访问</button>
+<button name="decision" value="allow">{"允许所选权限" if offer_send else "允许只读访问"}</button>
+</div>
 </form></main></html>""", headers={
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                        "base-uri 'none'; frame-ancestors 'none'",
         })
 
-    def decide(self, request: Request, ticket: str = Form(...), decision: str = Form(...)):
-        if decision not in ("allow", "deny") or len(ticket) != 43:
+    def decide(self, request: Request, ticket: str = Form(...), decision: str = Form(...),
+               send: str = Form("")):
+        if decision not in ("allow", "deny") or len(ticket) != 43 or send not in ("", "1"):
             return _error()
         now = int(time.time())
         with SessionLocal() as db:
@@ -399,9 +431,17 @@ button[value=allow]:hover{{opacity:.88}}
                 fields["error"] = "access_denied"
                 changed = pending.delete(synchronize_session=False)
             else:
+                # This choice comes only from the session-bound consent form. Never
+                # infer write access from a client request, refresh or prior link.
+                user = db.get(User, grant.user_id)
+                if not user or not user.is_active:
+                    return _error("access_denied", 403)
+                if send == "1" and not (self._send_enabled(callback) and self.can_send(user)):
+                    return _error("access_denied", 403)
                 fields["code"] = secrets.token_urlsafe(32)
                 changed = pending.update({
                     Grant.consent_hash: None, Grant.state: None, Grant.expires_at: now + 90,
+                    Grant.allow_gemini_send: send == "1",
                     Grant.code_hash: _digest(fields["code"]),
                 }, synchronize_session=False)
             if changed != 1:
@@ -428,10 +468,12 @@ button[value=allow]:hover{{opacity:.88}}
                 return row
         return None
 
-    def authenticate(self, token: str):
+    def authenticate(self, token: str) -> OAuthAccess | None:
         with SessionLocal() as db:
             row = self._valid(db, Grant.access_hash, token)
-            return row.user_id if row else None
+            if row:
+                return OAuthAccess(row.user_id, row.allow_gemini_send and self._send_enabled(row.redirect_uri))
+            return None
 
     def _load(self, column, value, client_id=None):
         with SessionLocal() as db:

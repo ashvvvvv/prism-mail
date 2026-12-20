@@ -606,15 +606,15 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
         <section class="block" id="oauthBlock" aria-labelledby="h-oauth" hidden>
           <div class="block-head">
             <div>
-              <h2 id="h-oauth">MCP 只读授权 · OAuth</h2>
+              <h2 id="h-oauth">MCP 授权 · OAuth</h2>
               <p class="lede">在支持 OAuth 的客户端中填写下方地址，再回到邮局确认授权。若管理员已启用 Gemini，可从 Connectors → Custom 添加。无需复制 API 密钥。</p>
             </div>
             <button type="button" class="btn ghost sm" id="copyOAuthBtn">复制地址</button>
           </div>
           <div class="code"><pre id="oauthResource"></pre></div>
-          <p class="hint mcp-hint">仅允许列出邮箱、搜索和阅读邮件。邮箱白名单同样适用，请先检查下方范围。客户端回调地址须由管理员预先允许。</p>
+          <p class="hint mcp-hint">默认仅允许列出邮箱、搜索和阅读邮件。请先检查下方邮箱白名单。<span id="geminiSendHint">此账号暂未开放 Gemini 直发。</span></p>
           <div class="oauth-actions">
-            <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 只读授权</button>
+            <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 授权</button>
           </div>
         </section>
 
@@ -651,7 +651,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
               <div class="row" id="rowPolSend">
                 <div class="row-main">
                   <label class="row-title" for="polAllowSend">允许 REST 接口直接外发 <code class="token warn">allow_send</code></label>
-                  <p class="row-desc">允许 /api/agent/send 与 /reply 直接发出邮件；MCP 默认只写入草稿箱。</p>
+                  <p class="row-desc">允许 API 密钥通过 /api/agent/send 与 /reply 直接发信。Gemini 直发在 OAuth 授权页单独选择。</p>
                 </div>
                 <input type="checkbox" class="switch warn" role="switch" id="polAllowSend" />
               </div>
@@ -883,8 +883,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
             </div>
             <div class="row">
               <div class="row-main">
-                <label class="row-title" for="mfAgentSend">REST 直接外发 <code class="token warn">allow_send</code></label>
-                <p class="row-desc">还需同时开启「写信与回复」。</p>
+                <label class="row-title" for="mfAgentSend">允许 Agent 发信 <code class="token warn">allow_agent_send</code></label>
+                <p class="row-desc">还需开启「写信与回复」。成员可分别授权 REST 直发和站点已启用的 Gemini 直发。</p>
               </div>
               <input type="checkbox" class="switch warn" role="switch" id="mfAgentSend" />
             </div>
@@ -1974,13 +1974,13 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
     });
     $('revokeOAuthBtn').addEventListener('click', async () => {
       const ok = await openDialog({
-        title: '撤销全部 MCP 只读授权？',
+        title: '撤销全部 MCP 授权？',
         body: '所有通过 OAuth 连接的客户端都需要重新授权。现有 API 密钥保持有效。',
         confirmText: '全部撤销',
         danger: true,
         onSubmit: () => api('/api/auth/revoke-mcp-oauth', { method: 'POST' })
       });
-      if (ok) toast('已撤销全部 MCP 只读授权');
+      if (ok) toast('已撤销全部 MCP 授权');
     });
     $('rotateKeyBtn').addEventListener('click', async () => {
       const ok = await openDialog({
@@ -2074,6 +2074,9 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
         state.me = await api('/api/auth/me');
         if (state.me.mcp_oauth_resource) {
           $('oauthResource').textContent = state.me.mcp_oauth_resource;
+          if (state.me.gemini_send_available) {
+            $('geminiSendHint').textContent = '可在连接 Gemini 时单独勾选直接发信。原有只读连接需重新授权。请在 Gemini 逐封确认。';
+          }
           $('oauthBlock').hidden = false;
         }
       } catch (e) {

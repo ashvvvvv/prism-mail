@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,6 +30,7 @@ CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest())
 def site(monkeypatch):
     fx._reset_rate_limits()
     monkeypatch.delenv("PRISM_MCP_OAUTH_GEMINI", raising=False)
+    monkeypatch.delenv("PRISM_MCP_OAUTH_GEMINI_SEND", raising=False)
     monkeypatch.setenv("PRISM_DISABLE_BACKGROUND_SYNC", "1")
     monkeypatch.setenv("PRISM_PUBLIC_ORIGIN", ORIGIN)
     monkeypatch.setenv("PRISM_MCP_OAUTH_REDIRECT_URIS", CALLBACK + ",https://client.example.org/other")
@@ -79,14 +81,17 @@ def ticket(web, client):
     return re.search(r'name="ticket" value="([^"]+)"', consent.text)[1]
 
 
-def decide(web, nonce, decision="allow", origin=ORIGIN):
-    return web.post("/oauth/decision", data=dict(ticket=nonce, decision=decision),
+def decide(web, nonce, decision="allow", origin=ORIGIN, *, send=False):
+    data = dict(ticket=nonce, decision=decision)
+    if send:
+        data["send"] = "1"
+    return web.post("/oauth/decision", data=data,
                     headers={"Origin": origin})
 
 
-def code_form(web, client):
+def code_form(web, client, *, send=False):
     nonce = ticket(web, client)
-    response = decide(web, nonce)
+    response = decide(web, nonce, send=send)
     assert response.status_code == 303
     assert response.headers["location"].startswith(CALLBACK + "?")
     result = parse_qs(urlsplit(response.headers["location"]).query)
@@ -96,8 +101,8 @@ def code_form(web, client):
                 redirect_uri=CALLBACK, code_verifier=VERIFIER, resource=RESOURCE)
 
 
-def issue(web, client):
-    response = web.post("/oauth/token", data=code_form(web, client))
+def issue(web, client, *, send=False):
+    response = web.post("/oauth/token", data=code_form(web, client, send=send))
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -189,7 +194,7 @@ def test_oauth_limited_to_read_tools_and_mcp(site):
         tools = rpc._rpc_post(agent, token, "tools/list", {}).json()["result"]["tools"]
         assert {t["name"] for t in tools} == {"list_mailboxes", "search_mails", "read_mail"}
         assert rpc._tool_payload(rpc._call_mcp_tool(agent, token, "list_mailboxes"))["total"] == 0
-        for name in ("create_mailbox", "create_draft", "triage_mails", "wait_for_code", "read_attachment"):
+        for name in ("create_mailbox", "create_draft", "triage_mails", "wait_for_code", "read_attachment", "send_mail"):
             result = rpc._call_mcp_tool(agent, token, name)
             assert "read-only" in rpc._tool_error_text(result)
         assert agent.get("/api/auth/me", headers=rpc._mcp_headers(token)).status_code == 401
@@ -197,6 +202,221 @@ def test_oauth_limited_to_read_tools_and_mcp(site):
         assert agent.get("/mcp", headers={"X-API-Key": token}).status_code == 401
         legacy_tools = rpc._rpc_post(agent, api_key, "tools/list", {}).json()["result"]["tools"]
         assert "create_draft" in {t["name"] for t in legacy_tools}
+
+
+GEMINI = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1a2b3c4d5e6f7890abcdef01"
+MESSAGE = dict(from_address="me@out.example", to="reader@example.org", subject="Meeting", text="Hello, 测试")
+
+
+@pytest.fixture
+def gemini(site, monkeypatch, request):
+    browser, uid = site
+    callback, enabled = getattr(request, "param", (GEMINI, True))
+    monkeypatch.setitem(globals(), "CALLBACK", callback)
+    monkeypatch.setenv("PRISM_MCP_OAUTH_GEMINI", "1")
+    if enabled:
+        monkeypatch.setenv("PRISM_MCP_OAUTH_GEMINI_SEND", "1")
+    smtp = MagicMock()
+    monkeypatch.setattr(fx.main.smtplib, "SMTP", smtp)
+    monkeypatch.setattr(fx.main.smtplib, "SMTP_SSL", smtp)
+    with dbm.SessionLocal() as db:
+        user = db.get(dbm.User, uid)
+        user.settings = {"admin_cap": {"can_send": True, "allow_agent_send": True},
+                         "agent_policy": {"allow_send": False, "allowed_addresses": [
+                             "me@out.example", "unowned@out.example", "missing@out.example"]}}
+        domain = dbm.Domain(user_id=uid, name="out.example")
+        db.add(domain)
+        db.flush()
+        for prefix in ("me", "hidden", "unowned"):
+            db.add(dbm.Mailbox(domain_id=domain.id, owner_id=None if prefix == "unowned" else uid,
+                               name=prefix, prefix=prefix, address=f"{prefix}@out.example"))
+        db.commit()
+    app = FastAPI()
+    auth.register_auth_middleware_and_routes(app)
+    app.router.routes.append(Route("/mcp", endpoint=fx.main.mcp_asgi_app))
+    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as web:
+        web.cookies.set(auth.COOKIE_NAME, browser.cookies.get(auth.COOKIE_NAME))
+        yield web, uid, smtp
+
+
+def _tools(web, token):
+    listing = rpc._rpc_post(web, token, "tools/list").json()["result"]["tools"]
+    return {t["name"]: t["annotations"] for t in listing}
+
+
+@pytest.mark.parametrize("gemini", [
+    (GEMINI, False), (CALLBACK, True), (GEMINI.replace("redirect.", "redirect-sandbox."), True),
+], indirect=True)
+def test_send_requires_site_opt_in_and_production_callback(gemini):
+    web, _, smtp = gemini
+    client = register(web)
+    page = web.get("/oauth/authorize", params={**params(client), "send": "1"})
+    assert 'name="send"' not in page.text
+    assert decide(web, ticket(web, client), send=True).status_code == 403
+    assert "send_mail" not in _tools(web, issue(web, client)["access_token"])
+    smtp.assert_not_called()
+
+
+def test_send_is_per_grant_and_confined_to_oauth(gemini):
+    web, uid, smtp = gemini
+    assert web.get("/api/auth/me").json()["gemini_send_available"] is True
+    client = register(web)
+    page = web.get("/oauth/authorize", params={**params(client), "send": "1"})
+    assert 'name="send"' in page.text and "checked" not in page.text
+    assert decide(web, ticket(web, client), origin="https://other.example", send=True).status_code == 403
+    readonly = issue(web, client)
+    pair = issue(web, client, send=True)
+    with dbm.SessionLocal() as db:
+        api_key = db.get(dbm.User, uid).api_key
+    for key in (readonly["access_token"], api_key):
+        assert "send_mail" not in _tools(web, key)
+        assert rpc._tool_error_text(rpc._call_mcp_tool(web, key, "send_mail", MESSAGE))
+    access = pair["access_token"]
+    tools = _tools(web, access)
+    assert set(tools) == oauth.READ_TOOLS | {"send_mail"}
+    ann = tools["send_mail"]
+    assert ann["readOnlyHint"] is False and ann["idempotentHint"] is False
+    assert ann["destructiveHint"] is True and ann["openWorldHint"] is True
+    assert rpc._tool_error_text(rpc._call_mcp_tool(web, access, "create_draft", MESSAGE))
+    with TestClient(web.app, base_url=ORIGIN, follow_redirects=False) as agent:
+        assert agent.post("/api/agent/send", json=MESSAGE, headers=rpc._mcp_headers(access)).status_code == 401
+    assert auth.get_agent_policy(uid)["allow_send"] is False
+    for issued, allowed in ((pair, True), (readonly, False)):
+        form = dict(**client, grant_type="refresh_token", refresh_token=issued["refresh_token"])
+        refreshed = web.post("/oauth/token", data=form).json()["access_token"]
+        assert ("send_mail" in _tools(web, refreshed)) is allowed
+    smtp.assert_not_called()
+
+
+@pytest.mark.parametrize("cap", ["can_send", "allow_agent_send"])
+def test_send_rechecks_live_policy(gemini, cap):
+    web, uid, smtp = gemini
+    client = register(web)
+    token = issue(web, client, send=True)["access_token"]
+    nonce = ticket(web, client)
+    with dbm.SessionLocal() as db:
+        user = db.get(dbm.User, uid)
+        settings = user.settings
+        user.settings = {**settings, "admin_cap": {**settings["admin_cap"], cap: False}}
+        db.commit()
+    assert decide(web, nonce, send=True).status_code == 403
+    assert web.get("/api/auth/me").json()["gemini_send_available"] is False
+    assert 'name="send"' not in web.get("/oauth/authorize", params=params(client)).text
+    assert "send_mail" not in _tools(web, token)
+    assert "not permitted" in rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", MESSAGE))
+    smtp.assert_not_called()
+
+
+def test_send_validates_sender_and_single_message(gemini):
+    web, uid, smtp = gemini
+    token = issue(web, register(web), send=True)["access_token"]
+    for change in (
+        {"from_address": "me"}, {"from_address": "hidden@out.example"},
+        {"from_address": "unowned@out.example"}, {"from_address": "missing@out.example"},
+        {"to": "a@example.org,b@example.org"}, {"to": "a@example.org\r\nBcc: b@example.org"},
+        {"to": "reader@example.org <other@example.org>"}, {"subject": "line\nbreak"},
+        {"subject": "x" * 256}, {"text": " "}, {"text": "a\u202eb"},
+        {"cc": "another@example.org"}, {"html": "<p>extra</p>"}, {"attachments": []},
+    ):
+        assert rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", {**MESSAGE, **change}))
+    with dbm.SessionLocal() as db:
+        assert not db.query(dbm.Mailbox).filter_by(address="missing@out.example").first()
+    smtp.assert_not_called()
+
+
+def test_mcp_no_local_fallback_for_incomplete_external_or_expired_sender(gemini):
+    from datetime import datetime
+    web, _, smtp = gemini
+    token = issue(web, register(web), send=True)["access_token"]
+    with dbm.SessionLocal() as db:
+        mailbox = db.query(dbm.Mailbox).filter_by(address=MESSAGE["from_address"]).one()
+        mailbox.is_external = True
+        db.commit()
+        err = rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", MESSAGE))
+        assert "SMTP" in err
+        mailbox.is_external = False
+        mailbox.is_temp = True
+        mailbox.expires_at = datetime(2020, 1, 1)
+        db.commit()
+        err = rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", MESSAGE))
+        assert "not permitted" in err
+    smtp.assert_not_called()
+
+
+def test_mcp_send_and_concurrent_duplicate(gemini):
+    import mcp_server
+    from pathlib import Path
+    web, uid, smtp = gemini
+    token = issue(web, register(web), send=True)["access_token"]
+    smtp.assert_not_called()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda n: rpc._call_mcp_tool(web, token, "send_mail", MESSAGE, n), [51, 52]))
+    success, blocked = sorted(results, key=lambda r: bool(r.get("isError")))
+    assert "Duplicate" in rpc._tool_error_text(blocked)
+    result = rpc._tool_payload(success)
+    send = smtp.return_value.__enter__.return_value.send_message
+    send.assert_called_once()
+    assert send.call_args.kwargs == {"from_addr": MESSAGE["from_address"], "to_addrs": [MESSAGE["to"]]}
+    assert send.call_args.args[0].get_body(("plain",)).get_content().strip() == MESSAGE["text"]
+    with dbm.SessionLocal() as db:
+        sent = db.get(dbm.Mail, result["mail_id"])
+        assert sent.folder == "sent" and sent.subject == MESSAGE["subject"]
+        assert sent.mailbox.owner_id == uid and sent.body_text == MESSAGE["text"]
+    audit = Path(mcp_server.get_audit_log_path()).read_text(encoding="utf-8")
+    lines = [line for line in audit.splitlines() if '"action":"send_mail"' in line]
+    assert any('"status":"ok"' in line and '"transport":"mcp_oauth"' in line for line in lines)
+    for secret in (MESSAGE["text"], MESSAGE["to"], MESSAGE["subject"], token):
+        assert secret not in "".join(lines)
+    assert web.post(oauth.REVOKE_ALL_PATH, headers=fx.CSRF_HEADERS).status_code == 200
+    assert rpc._rpc_post(web, token, "tools/call", {"name": "send_mail", "arguments": MESSAGE}).status_code == 401
+    send.assert_called_once()
+
+
+def test_identical_send_allowed_after_30_seconds(gemini, monkeypatch):
+    import mcp_server
+    web, _, smtp = gemini
+    token = issue(web, register(web), send=True)["access_token"]
+    clock = MagicMock(wraps=time)
+    monkeypatch.setattr(mcp_server, "time", clock)
+    start = int(time.time()) + 0.75
+    clock.time.return_value = start
+    message = {**MESSAGE, "text": "Duplicate window test"}
+    send = smtp.return_value.__enter__.return_value.send_message
+    first = rpc._tool_payload(rpc._call_mcp_tool(web, token, "send_mail", message))
+    other = {**message, "subject": "Another topic"}
+    assert rpc._tool_payload(rpc._call_mcp_tool(web, token, "send_mail", other))["status"] == "submitted"
+    for offset in (29, 29.999):
+        clock.time.return_value = start + offset
+        blocked = rpc._call_mcp_tool(web, token, "send_mail", message)
+        assert "30 seconds" in rpc._tool_error_text(blocked)
+    assert send.call_count == 2
+    clock.time.return_value = start + 30
+    second = rpc._tool_payload(rpc._call_mcp_tool(web, token, "send_mail", message))
+    assert second["mail_id"] != first["mail_id"] and send.call_count == 3
+
+
+def test_send_smtp_error_does_not_report_success_or_retry(gemini, monkeypatch):
+    web, _, smtp = gemini
+    token = issue(web, register(web), send=True)["access_token"]
+    monkeypatch.setenv("PRISM_DEV_ALLOW_LOCAL_SAVE", "1")
+    smtp.side_effect = OSError("private diagnostic")
+    payload = {**MESSAGE, "text": "A different message"}
+    error = rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", payload))
+    assert "not confirmed" in error and "private diagnostic" not in error
+    assert "Duplicate" in rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", payload))
+    smtp.assert_called_once()
+
+
+def test_existing_oauth_grants_migrate_as_read_only():
+    from sqlalchemy import create_engine, text
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE mcp_oauth_grants (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO mcp_oauth_grants (id) VALUES (1)"))
+    dbm.run_migrations_on_engine(engine)
+    dbm.run_migrations_on_engine(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT allow_gemini_send FROM mcp_oauth_grants")).scalar_one() == 0
 
 
 def test_refresh_revocation_and_account_controls(site):

@@ -21,7 +21,7 @@ PrismMail 为 AI Agent（Claude Code、Cursor、Antigravity、Claude Desktop、C
 
 <a id="oauth-mcp"></a>
 
-### 可选的只读 OAuth 授权
+### 可选的 MCP OAuth 授权
 
 **管理员配置**
 
@@ -36,21 +36,28 @@ PRISM_MCP_OAUTH_GEMINI=1
 
 Gemini 选项只允许 Google 正式、测试及沙箱回调域名下符合 `/r/user_bound_custom-mcp-…` 或 `/a/user_bound_custom-mcp-…` 格式的地址。其他受信客户端可单独设置 `PRISM_MCP_OAUTH_REDIRECT_URIS`，填写以逗号分隔的完整 HTTPS 回调地址，不允许通配符、查询串或片段。授权和换取令牌时仍严格匹配注册时的具体地址。
 
+**可选的 Gemini 直发**
+
+- 默认关闭。额外设置 `PRISM_MCP_OAUTH_GEMINI_SEND=1` 并重启后端。成员需具备「写信与回复」和「允许 Agent 发信」两项管理员权限（`can_send` 和 `allow_agent_send`）。无需开启 API Key 的 `allow_send`。已有授权的权限不变。
+- 仅为使用正式 Google 回调的 Gemini 连接提供此选项。勾选授权后，每次调用 `send_mail` 都会立即提交给 SMTP。[Gemini 当前要求手动确认写入操作](https://support.google.com/gemini/answer/17209137?hl=en)。工具按 [Google 的集成指南](https://developers.google.com/connected-apps/mcp/server-optimization) 声明为会对外产生影响的写操作。确认界面由 Gemini 控制，邮局无法独立验证点击，持有有效发信令牌的调用方可直接发信。需要邮局逐封审核时请保留只读权限。
+- 必须指定已有发件邮箱 `from_address`、单一收件人 `to`、主题 `subject` 和纯文本正文 `text`。两个地址都需填写完整的 ASCII 邮箱地址，不支持显示名、抄送、密送、HTML 或附件。发件邮箱受账号归属和白名单限制。白名单不限制收件地址。
+- 同一账号提交相同邮件后，30 秒内会拦截重复请求，满 30 秒可再次确认并发送。收件人、主题或正文不同的邮件可立即发送。超时或结果不明时请先核对已发送和投递日志，不要自动重试。收到 `submitted` 表示 SMTP 已接受，最终投递以邮件系统为准。
+
 **用户操作**
 
 1. 在「账户与 MCP」中检查邮箱白名单。留空时，客户端可读取账号允许访问的所有邮箱，正文可能含敏感信息。
-2. 复制「MCP 只读授权」下的地址。在 [Gemini 网页版](https://gemini.google.com/apps) 的 Connectors → Custom 中填入地址，使用自动注册。保留 Client ID 和 Client secret 为空。
-3. 只批准自己发起的连接。请在邮局确认当前账号和完整回调地址。授权后可尝试列出邮箱和查询未读数。
+2. 复制「MCP 授权」下的地址。在 [Gemini 网页版](https://gemini.google.com/apps) 的自定义应用中填入地址，使用自动注册。保留 Client ID 和 Client secret 为空。
+3. 只批准自己发起的连接。请在邮局确认当前账号和完整回调地址。默认仅可读取。要直发时请重新连接，在授权页勾选「同时允许 Gemini 直接发信」。每封都在 Gemini 核对发件人、收件人、主题和正文后再确认。
 4. 在「账户与 MCP」中可撤销本账号全部 OAuth 授权。重置 API 密钥、密码或会话密钥也会使旧授权失效。
 
 **范围和排查**
 
-- 授权范围 `mcp` 仅开放 `list_mailboxes`、`search_mails` 和 `read_mail`。每次调用均执行现有账号归属和白名单检查。禁止外部实时同步、其他 MCP 工具和 REST 接口。
+- 授权范围 `mcp` 默认开放 `list_mailboxes`、`search_mails` 和 `read_mail`。仅明确授权的 Gemini 连接可额外使用 `send_mail`。每次调用均执行现有账号归属和白名单检查。禁止外部实时同步、其他 MCP 工具和 REST 接口。
 - 未认证请求 `/mcp` 应返回 401。检查 `WWW-Authenticate` 中的 `resource_metadata` 地址及 `/.well-known/oauth-authorization-server`，两处均应无需登录便返回 200 JSON。
 - 仅支持动态注册、`client_secret_post` 和授权码配合 PKCE S256。确认页 5 分钟有效，一次性授权码 90 秒有效。访问令牌最长 1 小时，刷新时替换旧访问令牌。刷新令牌固定，授权最长 30 天；注册凭据闲置 90 天过期，正常授权或刷新时会自动顺延。
 - 配置不匹配时检查 HTTPS、Host 和回调地址。Gemini 的可用地区、账号限制与界面名称请以 [Google 帮助](https://support.google.com/gemini/answer/17209137?hl=en) 为准。另见 [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth?hl=zh-cn) 与 [MCP 授权规范](https://modelcontextprotocol.io/specification/latest/basic/authorization)。
 
-### 1.2 8 个核心 MCP 工具
+### 1.2 MCP 工具
 
 | 工具名 | 权限策略要求 | 能力与安全约束 |
 | :--- | :--- | :--- |
@@ -62,8 +69,9 @@ Gemini 选项只允许 Google 正式、测试及沙箱回调域名下符合 `/r/
 | `read_attachment` | `allowed_addresses` | 服务端提取 PDF/TXT/CSV/JSON/HTML 附件纯文本（`<=10 MB`、`<=10` 页 PDF、分页 + 不可信边界，不内联 Base64） |
 | `triage_mails` | `allow_triage` | 批量整理 1–50 封邮件（已读、星标、标签、AI 摘要/分类、移入 `inbox`/`archive`/`trash`；**禁止永久删除**） |
 | `create_draft` | `allow_triage` | 零 SMTP 外发，直接保存草稿至 `drafts` 文件夹并返回 `review_url`，由用户在 Web 端草稿箱审阅并点击 **编辑并发送** |
+| `send_mail` | 仅 Gemini OAuth 直发授权 | 提交一封纯文本邮件。请在 Gemini 逐封确认，详见上方说明。 |
 
-> **为什么 MCP 不暴露 `send_mail`？** 为消除间接 Prompt Injection 导致的静默外发风险，MCP 默认采用 **草稿优先（Draft-First）** 模式：Agent 调用 `create_draft` 落库草稿，人类用户在 Web 工作台草稿箱审阅后一键发送。如需脚本全自动直发，请显式开启 `allow_send` 并调用 REST `POST /api/agent/send`。
+API Key 连接的 MCP 工具仍仅能创建待审草稿。脚本直发使用独立的 REST 权限 `allow_send` 和 `POST /api/agent/send`。
 
 ### 1.3 配套 Agent Skill (`skills/prism-mail/`)
 

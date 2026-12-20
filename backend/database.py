@@ -6,7 +6,7 @@ import logging
 import os
 import secrets
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, Column, Integer, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, inspect, text, event
+from sqlalchemy import create_engine, Column, Integer, Float, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, inspect, text, event
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -170,6 +170,7 @@ class McpOAuthGrant(Base):
     credentials_hash = Column(String(64), nullable=False)
     resource = Column(Text, nullable=False)
     redirect_uri = Column(Text, nullable=False)
+    allow_gemini_send = Column(Boolean, nullable=False, default=False, server_default="0")
     state = Column(Text)
     challenge = Column(String(43))
     consent_hash = Column(String(64), unique=True)
@@ -178,6 +179,14 @@ class McpOAuthGrant(Base):
     refresh_hash = Column(String(64), unique=True)
     access_expires_at = Column(Integer)
     expires_at = Column(Integer, nullable=False, index=True)
+
+
+class McpSendAttempt(Base):
+    """Short-lived, cross-worker duplicate guard. No message content is stored."""
+    __tablename__ = "mcp_send_attempts"
+
+    fingerprint = Column(String(64), primary_key=True)
+    expires_at = Column(Float(precision=53), nullable=False, index=True)
 
 
 class Domain(Base):
@@ -405,6 +414,7 @@ class MailboxHistory(Base):
 _mig_logger = logging.getLogger("prism_mail.migration")
 
 _COLUMN_MIGRATIONS = [
+    ("mcp_oauth_grants", "allow_gemini_send", "ALTER TABLE mcp_oauth_grants ADD COLUMN allow_gemini_send BOOLEAN NOT NULL DEFAULT FALSE"),
     ("users", "sidebar_grouping_mode", "ALTER TABLE users ADD COLUMN sidebar_grouping_mode VARCHAR(30) DEFAULT 'tags'"),
     ("users", "settings_json", "ALTER TABLE users ADD COLUMN settings_json TEXT DEFAULT '{}'"),
     ("users", "password_hash", "ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) DEFAULT ''"),

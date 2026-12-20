@@ -10,11 +10,14 @@ https://mail.example.com/mcp
 
 ## Gemini web and other OAuth clients
 
-Ask your administrator to enable [read-only MCP OAuth](../../../AGENT_API.md#oauth-mcp).
+Ask your administrator to enable [MCP OAuth](../../../AGENT_API.md#oauth-mcp).
 Check your mailbox allowlist on `/account`. In Gemini's **Connectors → Custom**,
 enter only the MCP URL, then review the account and callback on PrismMail's
-consent page. This connection supports listing mailboxes, searching and reading
-messages. You can revoke OAuth access from `/account`.
+consent page. The default is read-only. For Gemini direct send, the site and
+account must permit it and you must explicitly check the send option when
+linking. Existing grants remain read-only. Review the exact sender, recipient,
+subject and body in Gemini for every email. The server cannot verify a click
+and sends immediately on an authorized call. Revoke OAuth access from `/account`.
 
 ## Prerequisites for API key clients
 
