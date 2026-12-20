@@ -379,9 +379,10 @@ p{{margin:0 0 12px;color:var(--text-2)}}
 .lbl{{margin:16px 0 6px;font-size:12.5px;color:var(--muted)}}
 .code{{margin:0 0 14px;padding:12px 14px;background:var(--sunken);border-radius:10px;color:var(--text);font:12.5px/1.6 var(--mono);overflow-wrap:anywhere;word-break:break-all}}
 .note{{margin:0 0 22px;font-size:12.5px;color:var(--muted);line-height:1.5}}
-.optional{{display:flex;gap:10px;align-items:flex-start;padding:12px;margin-bottom:22px;background:var(--sunken);border-radius:10px;color:var(--text-2);cursor:pointer}}
-.optional input{{margin:4px 0 0;accent-color:var(--accent)}}
-.optional strong{{color:var(--text)}}
+.optional{{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;margin-bottom:22px;background:var(--sunken);border:1px solid var(--line);border-radius:10px;color:var(--text-2);font-size:13px;line-height:1.55;cursor:pointer}}
+.optional input{{flex:none;margin:3px 0 0;accent-color:var(--accent)}}
+.optional span{{min-width:0}}
+.optional strong{{display:inline-block;margin-bottom:2px;color:var(--text);font-weight:600}}
 .actions{{display:flex;justify-content:flex-end;gap:10px}}
 button{{height:38px;padding:0 16px;border-radius:8px;border:1px solid transparent;font:500 14px/1 var(--sans);cursor:pointer;transition:opacity .15s,background .15s}}
 button:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}

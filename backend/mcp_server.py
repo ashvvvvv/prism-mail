@@ -2017,7 +2017,11 @@ def _bare_address(value: str) -> bool:
         return False
     try:
         parsed = Address(addr_spec=value)
-        return bool(parsed.username and parsed.domain and parsed.addr_spec == value)
+        domain = parsed.domain
+        return bool(
+            parsed.username and domain and parsed.addr_spec == value
+            and "." in domain and not domain.startswith(".") and not domain.endswith(".")
+        )
     except (ValueError, email.errors.HeaderParseError, IndexError):
         return False
 
@@ -2075,7 +2079,7 @@ async def send_mail(from_address: str, to: str, subject: str, text: str) -> dict
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if not mailbox or (mailbox.is_temp and mailbox.expires_at and mailbox.expires_at <= now):
                 raise PermissionError("Sender unavailable.")
-            if mailbox.is_external and not (mailbox.smtp_host and mailbox.auth_password):
+            if mailbox.is_external and not (mailbox.smtp_host and mailbox.get_auth_password()):
                 raise ToolError("Configure the external mailbox's SMTP credentials in PrismMail first.")
             _reserve_send(db, user_id, sender, to, subject.strip(), text)
             # The reservation commit expires ORM objects. Recheck the sender

@@ -314,7 +314,8 @@ def test_send_validates_sender_and_single_message(gemini):
         {"from_address": "me"}, {"from_address": "hidden@out.example"},
         {"from_address": "unowned@out.example"}, {"from_address": "missing@out.example"},
         {"to": "a@example.org,b@example.org"}, {"to": "a@example.org\r\nBcc: b@example.org"},
-        {"to": "reader@example.org <other@example.org>"}, {"subject": "line\nbreak"},
+        {"to": "reader@example.org <other@example.org>"}, {"to": "root@localhost"},
+        {"to": "user@example.org."}, {"subject": "line\nbreak"},
         {"subject": "x" * 256}, {"text": " "}, {"text": "a\u202eb"},
         {"cc": "another@example.org"}, {"html": "<p>extra</p>"}, {"attachments": []},
     ):
@@ -334,6 +335,12 @@ def test_mcp_no_local_fallback_for_incomplete_external_or_expired_sender(gemini)
         db.commit()
         err = rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", MESSAGE))
         assert "SMTP" in err
+        mailbox.smtp_host = "smtp.example.org"
+        mailbox.auth_password = dbm.SECRET_PREFIX + "corrupted"
+        db.commit()
+        err = rpc._tool_error_text(rpc._call_mcp_tool(web, token, "send_mail", MESSAGE))
+        assert "SMTP" in err
+        assert db.query(dbm.McpSendAttempt).count() == 0
         mailbox.is_external = False
         mailbox.is_temp = True
         mailbox.expires_at = datetime(2020, 1, 1)
