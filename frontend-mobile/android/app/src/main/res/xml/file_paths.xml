@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider paths for file sharing (e.g. @capacitor/share).
+    The provider declaration in AndroidManifest.xml keeps the default
+    ${applicationId}.fileprovider authority; this file only expands the
+    directories that can be exposed through it.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <files-path name="my_files" path="." />
+    <external-files-path name="my_external_files" path="." />
+    <external-cache-path name="my_external_cache" path="." />
+</paths>

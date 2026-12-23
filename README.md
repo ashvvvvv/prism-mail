@@ -138,7 +138,20 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 
 启动后访问 `http://127.0.0.1:8000`，使用用户名 `admin` 与 `PRISM_INIT_PASSWORD` 登录。若未指定 `PRISM_INIT_PASSWORD`，首次启动会自动生成初始密码并写入 `backend/.initial_admin_credentials`（权限 `0600`）。
 
-### 2. Linux 生产环境部署
+### 2. Android 客户端
+
+`frontend-mobile/` 提供基于 Vue 3 + Capacitor 9 的 Android 客户端，复用同一套服务端接口，支持服务器配置、会话恢复、邮件管理、附件系统分享及原生返回键。
+
+```bash
+cd frontend-mobile
+npm ci
+npm test
+npm run android:debug
+```
+
+安装包位于 `frontend-mobile/android/app/build/outputs/apk/debug/app-debug.apk`。正式 Release 构建、HTTPS 要求和签名方式见 [客户端文档](./frontend-mobile/README.md)。
+
+### 3. Linux 生产环境部署
 
 1. 将仓库部署至 `/opt/prism-mail`，按上述步骤构建前端并安装 `backend/.venv` 依赖。
 2. 参考根目录 [.env.example](./.env.example) 配置环境变量，确保运行用户对 `/var/vmail`、`/etc/postfix/vmailbox`、`/etc/postfix/virtual` 与 `/etc/dovecot/users` 具备读写权限。
@@ -218,6 +231,7 @@ prism-mail/
 ├── frontend-editorial/       # Editorial（纸墨）前端工程
 ├── frontend-apple/           # Cupertino（清透）前端工程
 ├── frontend-v2/              # Obsidian（曜石）前端工程
+├── frontend-mobile/          # Capacitor Android 客户端、测试与原生工程
 ├── .env.example              # 环境变量配置示例
 ├── AGENT_API.md              # Agent API 详细参考文档
 └── LICENSE                   # MIT 开源许可证
@@ -237,6 +251,12 @@ python -m pytest backend/tests/ -q
 ```bash
 cd frontend-editorial
 npm run dev
+```
+
+运行 Android 客户端测试：
+
+```bash
+npm --prefix frontend-mobile test
 ```
 
 ## 许可证
