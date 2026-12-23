@@ -493,12 +493,28 @@ export async function initializeMobile({ onResume, onNetworkChange } = {}) {
 // 设备能力封装
 // ---------------------------------------------------------------------------
 
+const PrismSystemBars =
+  typeof Capacitor?.registerPlugin === 'function'
+    ? Capacitor.registerPlugin('PrismSystemBars')
+    : Capacitor?.Plugins?.PrismSystemBars ?? null
+
 /**
- * 设置状态栏主题。
- * @param {'dark'|'light'|'system'} mode dark=深色背景（浅色文字），light=浅色背景（深色文字）
+ * 设置状态栏与底部导航栏主题及背景色（兼容 Android 14–16 边到边模式）。
+ * @param {'dark'|'light'|'system'} mode dark=深色背景（浅色图标），light=浅色背景（深色图标）
+ * @param {string|null} [backgroundColor=null]
  */
-export async function setStatusBarTheme(mode) {
+export async function setStatusBarTheme(mode, backgroundColor = null) {
   if (!isNative) return
+  try {
+    if (PrismSystemBars && typeof PrismSystemBars.setAppearance === 'function' && backgroundColor) {
+      await PrismSystemBars.setAppearance({
+        backgroundColor,
+        isLight: mode === 'light',
+      })
+    }
+  } catch {
+    /* ignore */
+  }
   try {
     if (mode === 'dark') {
       await StatusBar.setStyle({ style: Style.Dark })

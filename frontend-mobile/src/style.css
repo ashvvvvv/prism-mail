@@ -75,6 +75,169 @@ html[data-theme="porcelain"] {
   --sheet-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.9) inset, 0 12px 32px -8px rgba(0, 0, 0, 0.06);
   --modal-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.06);
   --backdrop-bg: rgba(15, 15, 20, 0.35);
+  --prism-dot: #2563eb;
+}
+
+/* ==========================================================================
+   PrismMail Edition 2 — Cupertino (Apple Light & Dark)
+   ========================================================================== */
+
+html[data-theme="cupertino-light"] {
+  color-scheme: light;
+  --bg-canvas: #eef1f8;
+  --bg-sheet: #ffffff;
+  --bg-reader: #ffffff;
+  --bg-subtle: rgba(116, 116, 128, 0.065);
+  --bg-hover: rgba(60, 60, 67, 0.055);
+  --bg-active: rgba(0, 122, 255, 0.12);
+  --bg-input: rgba(118, 118, 128, 0.095);
+  --bg-elevated: rgba(255, 255, 255, 0.95);
+  --bg-pill: rgba(0, 122, 255, 0.1);
+
+  --border-hairline: rgba(60, 60, 67, 0.1);
+  --border-strong: rgba(60, 60, 67, 0.18);
+  --border-focus: rgba(0, 122, 255, 0.55);
+
+  --text-primary: #1d1d1f;
+  --text-secondary: #515156;
+  --text-muted: #86868b;
+  --text-faint: #aeaeb2;
+
+  --btn-primary-bg: #007aff;
+  --btn-primary-hover: #0071eb;
+  --btn-primary-text: #ffffff;
+
+  --accent-blue: #007aff;
+  --accent-emerald: #34c759;
+  --accent-amber: #ff9500;
+  --accent-rose: #ff3b30;
+  --prism-dot: #007aff;
+
+  --sheet-shadow: 0 0 0 0.5px rgba(60, 60, 67, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.08);
+  --modal-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 24px 64px -10px rgba(0, 0, 0, 0.22);
+  --backdrop-bg: rgba(29, 29, 31, 0.26);
+}
+
+html[data-theme="cupertino-dark"] {
+  color-scheme: dark;
+  --bg-canvas: #121318;
+  --bg-sheet: #1c1c1e;
+  --bg-reader: #1c1c1e;
+  --bg-subtle: rgba(118, 118, 128, 0.15);
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --bg-active: rgba(10, 132, 255, 0.22);
+  --bg-input: rgba(118, 118, 128, 0.22);
+  --bg-elevated: rgba(44, 44, 46, 0.94);
+  --bg-pill: rgba(10, 132, 255, 0.18);
+
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --border-focus: rgba(10, 132, 255, 0.65);
+
+  --text-primary: #f5f5f7;
+  --text-secondary: #aeaeb2;
+  --text-muted: #8e8e93;
+  --text-faint: #636366;
+
+  --btn-primary-bg: #0a84ff;
+  --btn-primary-hover: #3399ff;
+  --btn-primary-text: #ffffff;
+
+  --accent-blue: #0a84ff;
+  --accent-emerald: #30d158;
+  --accent-amber: #ff9f0a;
+  --accent-rose: #ff453a;
+  --prism-dot: #0a84ff;
+
+  --sheet-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 24px 48px -12px rgba(0, 0, 0, 0.6);
+  --modal-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 32px 64px -12px rgba(0, 0, 0, 0.78);
+  --backdrop-bg: rgba(0, 0, 0, 0.56);
+}
+
+/* ==========================================================================
+   PrismMail Edition 3 — Editorial (Paper & Espresso)
+   ========================================================================== */
+
+html[data-theme="paper"] {
+  color-scheme: light;
+  --bg-canvas: #F5F2EB;
+  --bg-sheet: #FAF8F4;
+  --bg-reader: #FFFEFC;
+  --bg-subtle: rgba(23, 22, 20, 0.038);
+  --bg-hover: rgba(23, 22, 20, 0.062);
+  --bg-active: rgba(200, 75, 49, 0.1);
+  --bg-input: #FFFEFC;
+  --bg-elevated: #FAF8F4;
+  --bg-pill: rgba(200, 75, 49, 0.1);
+
+  --border-hairline: rgba(23, 22, 20, 0.12);
+  --border-strong: rgba(23, 22, 20, 0.24);
+  --border-focus: #C84B31;
+
+  --text-primary: #171614;
+  --text-secondary: #3F3C37;
+  --text-muted: #6E6A63;
+  --text-faint: #9B958B;
+
+  --btn-primary-bg: #171614;
+  --btn-primary-hover: #2E2C28;
+  --btn-primary-text: #FAF8F4;
+
+  --accent-blue: #C84B31;
+  --accent-emerald: #1F5E45;
+  --accent-amber: #9E6919;
+  --accent-rose: #B42318;
+  --prism-dot: #C84B31;
+
+  --sheet-shadow: 0 0 0 1px rgba(23, 22, 20, 0.12), 0 14px 36px -12px rgba(23, 22, 20, 0.1);
+  --modal-shadow: 0 20px 50px -12px rgba(23, 22, 20, 0.2), 0 0 0 1px rgba(23, 22, 20, 0.24);
+  --backdrop-bg: rgba(23, 22, 20, 0.42);
+}
+
+html[data-theme="espresso"] {
+  color-scheme: dark;
+  --bg-canvas: #141311;
+  --bg-sheet: #171513;
+  --bg-reader: #1B1917;
+  --bg-subtle: rgba(237, 232, 223, 0.042);
+  --bg-hover: rgba(237, 232, 223, 0.072);
+  --bg-active: rgba(224, 90, 63, 0.16);
+  --bg-input: #141311;
+  --bg-elevated: #1E1C19;
+  --bg-pill: rgba(224, 90, 63, 0.14);
+
+  --border-hairline: rgba(237, 232, 223, 0.11);
+  --border-strong: rgba(237, 232, 223, 0.24);
+  --border-focus: #E05A3F;
+
+  --text-primary: #EDE8DF;
+  --text-secondary: #BDB6AA;
+  --text-muted: #878075;
+  --text-faint: #59544C;
+
+  --btn-primary-bg: #EDE8DF;
+  --btn-primary-hover: #FFFFFF;
+  --btn-primary-text: #141311;
+
+  --accent-blue: #E05A3F;
+  --accent-emerald: #4CA982;
+  --accent-amber: #D99B38;
+  --accent-rose: #F06A5A;
+  --prism-dot: #E05A3F;
+
+  --sheet-shadow: 0 0 0 1px rgba(237, 232, 223, 0.1), 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+  --modal-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(237, 232, 223, 0.24);
+  --backdrop-bg: rgba(10, 9, 8, 0.68);
+}
+
+html[data-edition="editorial"] h1,
+html[data-edition="editorial"] h2 {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  letter-spacing: -0.005em;
+}
+
+html[data-edition="apple"] .pm-modal {
+  border-radius: 20px;
 }
 
 body {
@@ -306,9 +469,13 @@ textarea {
 }
 
 @media (pointer: coarse) {
-  button,
-  [role="button"] {
-    min-height: 40px;
+  button:not(.pm-compact-btn):not(.pm-ttl-badge),
+  [role="button"]:not(.pm-compact-btn):not(.pm-ttl-badge) {
+    min-height: 36px;
+  }
+
+  .pm-compact-btn {
+    min-height: 28px;
   }
 }
 

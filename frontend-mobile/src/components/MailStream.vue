@@ -118,7 +118,7 @@ defineExpose({
 <template>
   <section class="flex-shrink-0 lg:border-r border-[var(--border-hairline)] flex flex-col select-none bg-[var(--bg-sheet)]">
     <!-- Stream Header -->
-    <div class="px-4 pt-3.5 pb-3 border-b border-[var(--border-hairline)] space-y-2.5">
+    <div class="px-3.5 sm:px-4 pt-2.5 pb-2.5 border-b border-[var(--border-hairline)] space-y-2">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <button
@@ -137,7 +137,7 @@ defineExpose({
           <button
             v-if="store.scopeLabel"
             @click="clearScopeFilter"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-pill)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[11px] font-mono min-w-0 max-w-[110px] sm:max-w-[150px] transition"
+            class="pm-compact-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-pill)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] text-[11px] font-mono min-w-0 max-w-[110px] sm:max-w-[150px] transition"
             title="清除筛选"
           >
             <span class="truncate">{{ store.scopeLabel }}</span>
@@ -151,7 +151,7 @@ defineExpose({
             <button
               @click="store.streamUnreadOnly = false"
               :class="[
-                'px-2 py-0.5 rounded-md transition',
+                'pm-compact-btn px-2 py-0.5 rounded-md transition',
                 !store.streamUnreadOnly
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -162,7 +162,7 @@ defineExpose({
             <button
               @click="store.streamUnreadOnly = true"
               :class="[
-                'px-2 py-0.5 rounded-md transition',
+                'pm-compact-btn px-2 py-0.5 rounded-md transition',
                 store.streamUnreadOnly
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -204,7 +204,7 @@ defineExpose({
 
       <!-- Search Input -->
       <div class="relative">
-        <Search class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2.5 sm:top-2" />
+        <Search class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           ref="searchInputRef"
           v-model="localQuery"

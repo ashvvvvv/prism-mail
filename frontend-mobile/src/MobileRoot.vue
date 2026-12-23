@@ -6,6 +6,7 @@ import App from './App.vue'
 import ConnectionGate from './components/ConnectionGate.vue'
 import PrismWordmark from './components/PrismWordmark.vue'
 import { useMailStore } from './stores/mail'
+import { getThemeMeta } from './utils/themes'
 import {
   forgetServer,
   getConnectionSnapshot,
@@ -116,7 +117,8 @@ const closeTopmostOrExit = async () => {
 watch(
   () => store.theme,
   (theme) => {
-    setStatusBarTheme(theme === 'obsidian' ? 'dark' : 'light').catch(() => {})
+    const meta = getThemeMeta(theme)
+    setStatusBarTheme(meta.isDark ? 'dark' : 'light', meta.barColor).catch(() => {})
   },
   { immediate: true }
 )

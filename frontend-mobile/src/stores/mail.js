@@ -1,5 +1,12 @@
 import { defineStore } from 'pinia'
 import { copyText, formatExpiry } from '../utils/tempMailbox.js'
+import {
+  THEME_EDITIONS,
+  getThemeMeta,
+  normalizeColorMode,
+  normalizeEdition,
+  resolveThemeVariant
+} from '../utils/themes.js'
 
 let toastSeq = 1
 let schemeMediaBound = false
@@ -21,21 +28,7 @@ async function assertOkJson(res, fallbackMsg = '请求失败') {
   return data
 }
 
-function normalizeColorMode(raw) {
-  if (raw === 'light' || raw === 'dark' || raw === 'system') return raw
-  return 'system'
-}
-
-function resolveV2Theme(colorMode) {
-  if (colorMode === 'light') return 'porcelain'
-  if (colorMode === 'dark') return 'obsidian'
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  return prefersDark ? 'obsidian' : 'porcelain'
-}
-
+const initialEdition = normalizeEdition(localStorage.getItem('prism_ui_edition'))
 const initialColorMode = normalizeColorMode(localStorage.getItem('prism_color_mode'))
 
 // Before /api/auth/me answers we stay conservative: only reading is assumed.
@@ -60,8 +53,9 @@ let nowTimer = null
 
 export const useMailStore = defineStore('mail', {
   state: () => ({
+    uiEdition: initialEdition,
     colorMode: initialColorMode,
-    theme: resolveV2Theme(initialColorMode),
+    theme: resolveThemeVariant(initialEdition, initialColorMode),
     user: null,
     branding: null,
     domains: [],
@@ -119,6 +113,14 @@ export const useMailStore = defineStore('mail', {
   }),
 
   getters: {
+    themeMeta(state) {
+      return getThemeMeta(state.theme)
+    },
+
+    isDarkTheme(state) {
+      return getThemeMeta(state.theme).isDark
+    },
+
     allMailboxes(state) {
       const list = []
       for (const d of state.domains) {
@@ -225,26 +227,48 @@ export const useMailStore = defineStore('mail', {
   },
 
   actions: {
-    applyColorMode(mode, { syncServer = true } = {}) {
-      const normalized = normalizeColorMode(mode)
-      const resolved = resolveV2Theme(normalized)
-      this.colorMode = normalized
+    applyAppearance({ edition = this.uiEdition, colorMode = this.colorMode, syncServer = true, persistLocal = true } = {}) {
+      const normEdition = normalizeEdition(edition)
+      const normMode = normalizeColorMode(colorMode)
+      const resolved = resolveThemeVariant(normEdition, normMode)
+      const meta = getThemeMeta(resolved)
+      this.uiEdition = normEdition
+      this.colorMode = normMode
       this.theme = resolved
-      localStorage.setItem('prism_color_mode', normalized)
+      if (persistLocal) {
+        localStorage.setItem('prism_ui_edition', normEdition)
+        localStorage.setItem('prism_color_mode', normMode)
+      }
       localStorage.setItem('prism_v2_theme', resolved)
+      document.documentElement.setAttribute('data-edition', normEdition)
       document.documentElement.setAttribute('data-theme', resolved)
+      const themeColorMeta = document.querySelector('meta[name="theme-color"]')
+      if (themeColorMeta) {
+        themeColorMeta.setAttribute('content', meta.barColor)
+      }
       if (syncServer) {
         fetch('/api/settings/ui', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ui_edition: 'v2',
-            color_mode: normalized,
-            variant_edition: 'v2',
+            ui_edition: normEdition,
+            color_mode: normMode,
+            variant_edition: normEdition,
             variant: resolved
           })
         }).catch(() => {})
       }
+    },
+
+    applyColorMode(mode, { syncServer = true } = {}) {
+      this.applyAppearance({ edition: this.uiEdition, colorMode: mode, syncServer })
+    },
+
+    setUiEdition(edition) {
+      const normalized = normalizeEdition(edition)
+      this.applyAppearance({ edition: normalized, colorMode: this.colorMode, syncServer: true })
+      const label = THEME_EDITIONS.find((item) => item.id === normalized)?.name || normalized
+      this.notify(`已切换为「${label}」主题`)
     },
 
     setColorMode(mode) {
@@ -260,7 +284,7 @@ export const useMailStore = defineStore('mail', {
     },
 
     toggleTheme() {
-      const nextMode = this.theme === 'obsidian' ? 'light' : 'dark'
+      const nextMode = this.isDarkTheme ? 'light' : 'dark'
       this.setColorMode(nextMode)
     },
 
@@ -292,7 +316,7 @@ export const useMailStore = defineStore('mail', {
     },
 
     async init() {
-      this.applyColorMode(this.colorMode)
+      this.applyAppearance({ edition: this.uiEdition, colorMode: this.colorMode, syncServer: false, persistLocal: false })
       if (!schemeMediaBound && typeof window !== 'undefined' && window.matchMedia) {
         schemeMediaBound = true
         const mql = window.matchMedia('(prefers-color-scheme: dark)')
@@ -352,6 +376,17 @@ export const useMailStore = defineStore('mail', {
         this.tempGrants = Array.isArray(me.temp_grants) ? me.temp_grants.filter(g => g.allow_temp !== false) : []
         this.tempUsage = me.temp_usage || { active_count: 0, quota: 0 }
         this.adminCap = me.admin_cap || null
+        // Adopt the server's preferred theme on first mobile launch without overwriting local picks.
+        const hasLocalEdition = Boolean(localStorage.getItem('prism_ui_edition'))
+        const hasLocalMode = Boolean(localStorage.getItem('prism_color_mode'))
+        if (!hasLocalEdition || !hasLocalMode) {
+          const nextEdition = !hasLocalEdition && me.ui_edition ? normalizeEdition(me.ui_edition) : this.uiEdition
+          const serverMode = me.color_mode || me.variants?.color_mode
+          const nextMode = !hasLocalMode && serverMode ? normalizeColorMode(serverMode) : this.colorMode
+          if (nextEdition !== this.uiEdition || nextMode !== this.colorMode) {
+            this.applyAppearance({ edition: nextEdition, colorMode: nextMode, syncServer: false, persistLocal: false })
+          }
+        }
         return me
       } catch {
         return null

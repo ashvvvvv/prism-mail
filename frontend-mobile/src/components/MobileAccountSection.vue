@@ -19,7 +19,7 @@ import {
 const emit = defineEmits(['change-server', 'logged-out'])
 const store = useMailStore()
 
-const APP_VERSION = '1.0.0'
+const APP_VERSION = '1.0.1'
 
 const serverUrl = ref('')
 const online = ref(true)

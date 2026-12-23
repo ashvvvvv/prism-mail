@@ -178,7 +178,7 @@ defineExpose({
         <div class="flex items-center gap-1.5">
           <button
             @click="handleBack"
-            class="lg:hidden h-7 px-2.5 -ml-1 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition"
+            class="pm-compact-btn lg:hidden h-8 px-2.5 -ml-1 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition"
           >
             <ArrowLeft class="w-3.5 h-3.5" />
             <span>返回</span>
@@ -188,7 +188,7 @@ defineExpose({
             v-if="isDraft && store.canSend"
             type="button"
             @click="handleEditDraft"
-            class="h-7 px-3 rounded-lg pm-btn-primary text-[12px] font-medium flex items-center gap-1.5 transition"
+            class="pm-compact-btn h-8 px-3 rounded-lg pm-btn-primary text-[12px] font-medium flex items-center gap-1.5 transition"
             title="继续编辑草稿并发送 (R)"
           >
             <Pencil class="w-3.5 h-3.5" />
@@ -198,7 +198,7 @@ defineExpose({
           <button
             v-else-if="!isDraft && store.canSend"
             @click="handleReply"
-            class="h-7 px-3 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1.5 transition"
+            class="pm-compact-btn h-8 px-3 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1.5 transition"
           >
             <Reply class="w-3.5 h-3.5" />
             <span>回复</span>

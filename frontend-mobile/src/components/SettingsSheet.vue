@@ -2,10 +2,11 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { useMailStore } from '../stores/mail'
 import {
-  X, Copy, Eye, RotateCw, Sun, Moon, Monitor
+  X, Copy, Eye, RotateCw, Sun, Moon, Monitor, Check
 } from 'lucide-vue-next'
 import MobileAccountSection from './MobileAccountSection.vue'
 import { copyText } from '../services/mobileClient'
+import { THEME_EDITIONS } from '../utils/themes'
 
 const emit = defineEmits(['change-server', 'logged-out'])
 
@@ -205,9 +206,57 @@ const close = () => {
             @logged-out="emit('logged-out')"
           />
 
-          <!-- Appearance Mode (client-side three modes only) -->
+          <!-- Appearance: Theme Editions (3) & Color Mode (3) -->
           <section class="space-y-3 pt-4 border-t border-[var(--border-hairline)]">
             <span class="text-[12px] font-semibold text-[var(--text-primary)]">界面外观</span>
+
+            <div class="grid grid-cols-3 gap-2">
+              <button
+                v-for="ed in THEME_EDITIONS"
+                :key="ed.id"
+                type="button"
+                @click="store.setUiEdition(ed.id)"
+                :class="[
+                  'relative flex flex-col items-start gap-2 p-2.5 rounded-xl border text-left transition',
+                  store.uiEdition === ed.id
+                    ? 'bg-[var(--bg-active)] border-[var(--border-focus)] shadow-sm'
+                    : 'bg-[var(--bg-subtle)] border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]'
+                ]"
+              >
+                <div class="w-full flex items-center justify-between gap-1">
+                  <div
+                    class="w-10 h-6 rounded-md overflow-hidden border border-black/10 flex flex-shrink-0"
+                    :style="{ backgroundColor: (store.isDarkTheme ? ed.darkSwatch : ed.lightSwatch).bg }"
+                  >
+                    <span
+                      class="w-3 h-full block opacity-85"
+                      :style="{ backgroundColor: (store.isDarkTheme ? ed.darkSwatch : ed.lightSwatch).bg }"
+                    />
+                    <span
+                      class="flex-1 h-full flex items-center justify-end pr-1"
+                      :style="{ backgroundColor: (store.isDarkTheme ? ed.darkSwatch : ed.lightSwatch).sheet }"
+                    >
+                      <span
+                        class="w-2 h-2 rounded-full block"
+                        :style="{ backgroundColor: (store.isDarkTheme ? ed.darkSwatch : ed.lightSwatch).accent }"
+                      />
+                    </span>
+                  </div>
+                  <Check
+                    v-if="store.uiEdition === ed.id"
+                    class="w-3.5 h-3.5 text-[var(--accent-blue)] flex-shrink-0"
+                  />
+                </div>
+                <div class="min-w-0 w-full">
+                  <div class="text-[12.5px] font-semibold text-[var(--text-primary)] leading-tight truncate">
+                    {{ ed.name }}
+                  </div>
+                  <div class="text-[10.5px] text-[var(--text-muted)] leading-tight mt-0.5 truncate">
+                    {{ ed.subtitle }}
+                  </div>
+                </div>
+              </button>
+            </div>
 
             <div class="flex items-center justify-between flex-wrap gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
               <span class="text-[12px] font-medium text-[var(--text-primary)]">外观模式</span>
@@ -218,7 +267,7 @@ const close = () => {
                   type="button"
                   @click="store.setColorMode(opt.id)"
                   :class="[
-                    'min-h-[36px] px-2.5 rounded-md text-[11.5px] flex items-center gap-1.5 transition',
+                    'pm-compact-btn min-h-[32px] px-2.5 rounded-md text-[11.5px] flex items-center gap-1.5 transition',
                     store.colorMode === opt.id
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium shadow-sm'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'

@@ -589,9 +589,9 @@ const saveMailboxSettings = async () => {
         <button
           @click="store.toggleTheme()"
           class="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition"
-          :title="store.theme === 'obsidian' ? '切换为浅色外观' : '切换为深色外观'"
+          :title="store.isDarkTheme ? '切换为浅色外观' : '切换为深色外观'"
         >
-          <Sun v-if="store.theme === 'obsidian'" class="w-3.5 h-3.5" />
+          <Sun v-if="store.isDarkTheme" class="w-3.5 h-3.5" />
           <Moon v-else class="w-3.5 h-3.5" />
         </button>
         <button
