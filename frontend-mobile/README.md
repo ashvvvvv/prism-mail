@@ -29,13 +29,7 @@
 - Android SDK Platform 37、Build Tools、Platform Tools
 - Capacitor CLI 9.2.1（已列入 devDependencies）
 
-本次验证环境入口：
-
-```bash
-source /home/user/.config/android-dev/env.sh
-```
-
-通用环境可设置 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`。
+构建前请确保已正确配置 `JAVA_HOME`、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）。
 
 ## 安装与测试
 
@@ -57,7 +51,6 @@ npm run dev
 ## Android 构建
 
 ```bash
-source /home/user/.config/android-dev/env.sh   # 本次验证环境
 cd frontend-mobile
 npx cap sync android
 cd android

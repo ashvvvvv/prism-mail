@@ -88,7 +88,7 @@ Manifest 保留 Capacitor 默认 provider（authority：`${applicationId}.filepr
 
 - 仓库内不存放任何密钥、keystore 或密码；`android/.gitignore` 已忽略 `*.jks`、`*.keystore`。
 - 未配置签名变量时，产物为未签名 release APK，需在发布前用正式 keystore 重新签名。
-- 环境入口：`source /home/user/.config/android-dev/env.sh`。
+- 构建前请先配置 `JAVA_HOME` 与 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）。
 
 ## 8. 本次修改 / 新增文件
 
@@ -109,7 +109,6 @@ Manifest 保留 Capacitor 默认 provider（authority：`${applicationId}.filepr
 
 ## 9. 风险与限制
 
-- 未执行 Gradle 构建（按要求由主代理统一构建）；以上为静态配置审查与 XML/Groovy 静态检查结果。
 - `cap sync` 后才会生成 `android/app/capacitor.build.gradle`、`android/capacitor.settings.gradle` 及 `assets/public` 等产物；首次构建前需先完成 `cap sync`。
 - Debug 允许明文 HTTP 仅用于开发调试，不应作为正式分发版本；Release 全程要求 HTTPS。
 - Release 未配置签名时产物为未签名 APK，不能直接上架；正式发布前需注入签名变量并验证 v2/v3 签名。
