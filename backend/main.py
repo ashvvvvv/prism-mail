@@ -5543,7 +5543,7 @@ register_multi_user_routes(
     provision_error_cls=SystemProvisioningError,
 )
 
-# ----------------- SERVE FRONTEND WORKSPACES (V2 / APPLE / EDITORIAL) -----------------
+# ----------------- SERVE FRONTEND WORKSPACES (V2 / APPLE / EDITORIAL / DECODE) -----------------
 @app.get("/", include_in_schema=False)
 def redirect_root_to_active_edition(request: Request):
     edition, _ = get_active_ui_prefs(user_id=get_current_user_id(request))
@@ -5596,6 +5596,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 mount_spa_edition("v2", os.path.join(PROJECT_ROOT, "frontend-v2", "dist"))
 mount_spa_edition("apple", os.path.join(PROJECT_ROOT, "frontend-apple", "dist"))
 mount_spa_edition("editorial", os.path.join(PROJECT_ROOT, "frontend-editorial", "dist"))
+mount_spa_edition("decode", os.path.join(PROJECT_ROOT, "frontend-decode", "dist"))
 
 if __name__ == "__main__":
     import uvicorn

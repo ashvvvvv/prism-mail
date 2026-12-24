@@ -1123,3 +1123,39 @@ def test_m3_m4_m6_l1_l3_html_ssrf_delete_sync_status_and_code_priority():
         shutil.rmtree(os.path.join(_VMAIL_DIR, "gmail.com"), ignore_errors=True)
 
 
+def test_decode_edition_routes_login_and_preferences():
+    import login_themes
+    from wordmark_assets import FAVICONS_BY_EDITION
+
+    client = TestClient(main.app)
+    _login_client(client, _current_password())
+
+    redir = client.get("/decode", follow_redirects=False)
+    assert redir.status_code == 302
+    assert redir.headers.get("location") == "/decode/"
+
+    root = client.get("/decode/")
+    assert root.status_code == 200
+    assert "script-src 'self'" in root.headers.get("Content-Security-Policy", "")
+    assert 'theme-init.js"' in root.text
+    init_js = client.get("/decode/theme-init.js")
+    assert init_js.status_code == 200
+    assert "prism_color_mode" in init_js.text
+
+    try:
+        res = client.post("/api/settings/ui", json={"ui_edition": "decode"}, headers=CSRF_HEADERS)
+        assert res.status_code == 200, res.text
+        assert res.json()["redirect"] == "/decode/"
+        assert client.get("/api/settings/ui").json()["ui_edition"] == "decode"
+        fav = client.get("/favicon.svg")
+        assert fav.text == FAVICONS_BY_EDITION["decode"]
+    finally:
+        client.post("/api/settings/ui", json={"ui_edition": "v2"}, headers=CSRF_HEADERS)
+
+    for mode, expected in (("light", "light"), ("day", "light"), ("night", "dark"), ("system", "system")):
+        html = login_themes.render_login_for_edition("decode", {"color_mode": mode})
+        assert "<!-- THEME:DECODE -->" in html
+        assert "const defaultNext = '/decode/';" in html
+        assert f'data-mode="{expected}"' in html
+        for placeholder in ("__MODE__", "__WORDMARK__", "__SCRIPT__", "__DEFAULT_NEXT__"):
+            assert placeholder not in html

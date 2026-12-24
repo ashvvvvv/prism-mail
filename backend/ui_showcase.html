@@ -111,7 +111,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 20px;
     }
     .card {
@@ -173,6 +173,26 @@
       background: linear-gradient(135deg, #f2f2f7 0%, #ffffff 58%, #e5f1ff 100%);
       color: #1d1d1f;
     }
+    .p-decode {
+      position: relative;
+      overflow: hidden;
+      background: #1783ff;
+      color: #ffffff;
+      border-radius: 8px;
+      font-family: 'Geist Mono', 'JetBrains Mono', ui-monospace, monospace;
+    }
+    .p-decode .glyph-rows {
+      position: absolute;
+      inset: 0;
+      padding: 10px 12px;
+      font-size: 10.5px;
+      line-height: 1.32;
+      letter-spacing: 0.18em;
+      white-space: pre;
+      color: rgba(255, 255, 255, 0.26);
+    }
+    .p-decode .glyph-rows b { color: #ffffff; font-weight: 500; }
+    .p-decode .glyph-rows i { color: #002e58; font-style: normal; }
     .p-editorial {
       background: #f5f2eb;
       color: #171614;
@@ -329,6 +349,33 @@
         </div>
         <div class="url-pill">
           <span class="pill-muted">书页排版</span>
+          <span class="pill-action">应用主题 →</span>
+        </div>
+      </a>
+
+      <!-- 4. 解码 -->
+      <a href="/decode/" class="card" data-edition="decode">
+        <div>
+          <div class="preview p-decode">
+            <div class="glyph-rows">/ / ' / / ' / / { <b>#</b> } / / ' /
+/ ' / / / [ <b>● ● ● ●</b> ] / ' /
+/ / ' <b>● ●</b>   / / ' / <b>● ●</b> / /
+' / / <b>● ●</b> <b>@</b> <b>● ● ●</b> <b>● ●</b> / '
+<b>●●</b>   <b>●●</b> <b>● ●</b> <i>▲</i> <b>● ●</b> <b>● ●</b> / /
+/ ' / <b>● ●</b> <b>● ● ● ● ●</b> / ' /
+/ / ' / <b>● ● ● ●</b> <i>▲</i> <b>●</b> / / '
+/ ' / / ' { <b>#</b> = <b>#</b> } / / ' /</div>
+          </div>
+          <div class="card-title">
+            <span>解码</span>
+            <span class="active-badge">当前使用</span>
+          </div>
+          <p class="card-desc">
+            灰白底面配一块电光蓝：选中的邮件、提取出的验证码都用字符点阵标出来，其余保持安静。
+          </p>
+        </div>
+        <div class="url-pill">
+          <span class="pill-muted">像素质感</span>
           <span class="pill-action">应用主题 →</span>
         </div>
       </a>

@@ -1,0 +1,566 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   PrismMail Decode — neutral grey ground, ink for actions, and electric blue
+   only for what you are looking at: the selected mail, the decoded code,
+   the glyph field. Day (light) & Night (dark).
+   ========================================================================== */
+
+:root,
+html[data-theme="day"] {
+  color-scheme: light;
+  --bg-canvas: #eaecef;
+  --bg-sheet: #ffffff;
+  --bg-reader: #ffffff;
+  --bg-card: #f2f3f5;
+  --bg-subtle: rgba(18, 18, 18, 0.028);
+  --bg-hover: rgba(18, 18, 18, 0.045);
+  --bg-active: rgba(18, 18, 18, 0.068);
+  --bg-input: rgba(18, 18, 18, 0.04);
+  --bg-elevated: rgba(255, 255, 255, 0.97);
+  --bg-pill: rgba(18, 18, 18, 0.055);
+
+  --border-hairline: rgba(18, 18, 18, 0.075);
+  --border-strong: rgba(18, 18, 18, 0.13);
+  --border-focus: #1783ff;
+
+  --text-primary: #121212;
+  --text-secondary: #55595f;
+  --text-muted: #8d9390;
+  --text-faint: #c3c3c3;
+
+  --accent: #1783ff;
+  --accent-hover: #0b72ea;
+  --accent-soft: rgba(23, 131, 255, 0.09);
+  --accent-ring: rgba(23, 131, 255, 0.2);
+  --accent-ink: #0a63c9;
+
+  --btn-primary-bg: #121212;
+  --btn-primary-hover: #2c2d30;
+  --btn-primary-text: #ffffff;
+
+  --glyph-bg: #1783ff;
+  --glyph-fg: #ffffff;
+  --glyph-deep: #002e58;
+
+  --nav-active-bg: #ffffff;
+  --room-mix: 30%;
+  --tone-lemon: #f4f9a7;
+  --tone-lime: #b3f4a8;
+  --tone-lilac: #dfc8f5;
+  --tone-blush: #ffd1d4;
+  --postmark: rgba(18, 18, 18, 0.62);
+  --nav-active-shadow: 0 0 0 1px rgba(18, 18, 18, 0.04), 0 1px 3px rgba(18, 18, 18, 0.07);
+
+  --accent-blue: #1783ff;
+  --accent-emerald: #14915a;
+  --accent-amber: #c98500;
+  --accent-rose: #e5484d;
+
+  --pixel-ink: #121212;
+  --avatar-ink: rgba(18, 18, 18, 0.82);
+
+  --sheet-shadow: 0 0 0 1px rgba(18, 18, 18, 0.04), 0 8px 28px -12px rgba(18, 18, 18, 0.1);
+  --modal-shadow: 0 0 0 1px rgba(18, 18, 18, 0.06), 0 28px 64px -16px rgba(18, 18, 18, 0.22);
+  --backdrop-bg: rgba(18, 18, 18, 0.28);
+}
+
+html[data-theme="night"] {
+  color-scheme: dark;
+  --bg-canvas: #101113;
+  --bg-sheet: #18191b;
+  --bg-reader: #18191b;
+  --bg-card: #222326;
+  --bg-subtle: rgba(255, 255, 255, 0.03);
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.082);
+  --bg-input: rgba(255, 255, 255, 0.045);
+  --bg-elevated: rgba(30, 31, 34, 0.97);
+  --bg-pill: rgba(255, 255, 255, 0.07);
+
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-focus: #1a8bff;
+
+  --text-primary: #eeeff1;
+  --text-secondary: #a9adb3;
+  --text-muted: #7b8086;
+  --text-faint: #4a4d52;
+
+  --accent: #1a8bff;
+  --accent-hover: #4aa3ff;
+  --accent-soft: rgba(26, 139, 255, 0.14);
+  --accent-ring: rgba(26, 139, 255, 0.3);
+  --accent-ink: #6fb4ff;
+
+  --btn-primary-bg: #eeeff1;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-text: #121212;
+
+  --glyph-bg: #1a8bff;
+  --glyph-fg: #ffffff;
+  --glyph-deep: #002e58;
+
+  --nav-active-bg: rgba(255, 255, 255, 0.075);
+  --room-mix: 11%;
+  /* pastels pulled down a step so they don't glare at night */
+  --tone-lemon: #b9bf5c;
+  --tone-lime: #7fc075;
+  --tone-lilac: #a88bc9;
+  --tone-blush: #cc8f95;
+  --postmark: rgba(238, 239, 241, 0.6);
+  --nav-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+
+  --accent-blue: #1a8bff;
+  --accent-emerald: #4ec87e;
+  --accent-amber: #e8a838;
+  --accent-rose: #f06a6e;
+
+  --pixel-ink: #eeeff1;
+  --avatar-ink: rgba(18, 18, 18, 0.86);
+
+  --sheet-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 18px 44px -14px rgba(0, 0, 0, 0.6);
+  --modal-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 32px 72px -16px rgba(0, 0, 0, 0.75);
+  --backdrop-bg: rgba(0, 0, 0, 0.55);
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono,
+code,
+kbd {
+  font-family: "Geist Mono", "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-feature-settings: normal;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Temp mailbox remaining-time chip: quiet by default, amber inside the final 24h */
+.pm-ttl-badge {
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: var(--bg-pill);
+}
+span.pm-ttl-badge:not(.hidden) {
+  display: inline-flex;
+}
+.pm-ttl-badge.is-urgent {
+  color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
+}
+.pm-ttl-badge.is-action {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  transition: background-color 140ms ease;
+}
+.pm-ttl-badge.is-action:hover {
+  background: var(--accent-ring);
+}
+
+/* Sidebar mailbox rows: the muted prefix yields space before the purpose note does,
+   and hover-only actions leave the layout entirely on pointer devices. */
+.pm-mb-prefix {
+  flex-shrink: 999;
+}
+@media (hover: hover) {
+  .pm-mb-row .pm-mb-act {
+    display: none;
+  }
+  .pm-mb-row:hover .pm-mb-act,
+  .pm-mb-row:focus-within .pm-mb-act {
+    display: inline-flex;
+  }
+}
+
+.pm-id-avatar {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-primary);
+  background: var(--bg-active);
+}
+.pm-id-avatar.is-admin {
+  color: #ffffff;
+  background: var(--accent);
+}
+
+/* Quiet scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-faint);
+}
+
+/* Surfaces */
+.pm-sheet {
+  background-color: var(--bg-sheet);
+  box-shadow: var(--sheet-shadow);
+}
+
+.pm-modal {
+  background-color: var(--bg-elevated);
+  box-shadow: var(--modal-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+}
+
+.pm-backdrop {
+  background-color: var(--backdrop-bg);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.pm-btn-primary {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.pm-btn-primary:hover:not(:disabled) {
+  background-color: var(--btn-primary-hover);
+}
+.pm-btn-primary:active:not(:disabled) {
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.pm-kbd {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  background: var(--bg-pill);
+  color: var(--text-muted);
+}
+
+/* Sidebar "you are here": a raised tile; folders add a single blue pixel */
+.dc-nav-active {
+  background-color: var(--nav-active-bg);
+  box-shadow: var(--nav-active-shadow);
+}
+.dc-pixel-mark {
+  background-image: linear-gradient(var(--accent), var(--accent));
+  background-size: 4px 4px;
+  background-position: 3px 50%;
+  background-repeat: no-repeat;
+}
+
+.dc-kbd-on-blue {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.dc-kbd-tone {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+/* Loading rows: faint glyphs breathing in sequence */
+.dc-glyph-skeleton {
+  animation: dc-breathe 1.4s ease-in-out infinite;
+}
+@keyframes dc-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* The room: canvas tinted by the current folder's tone */
+.dc-room {
+  background-color: color-mix(in srgb, var(--room, var(--bg-canvas)) var(--room-mix), var(--bg-canvas));
+  transition: background-color 420ms ease;
+}
+
+/* Postage: perforated stamp edge, postmark ink, airmail border */
+.dc-stamp {
+  --r: 3px;
+  --s: 8px;
+  -webkit-mask:
+    radial-gradient(var(--r) at var(--r) var(--r), #0000 97%, #000) calc(var(--r) * -1) calc(var(--r) * -1) / var(--s) var(--s) round,
+    linear-gradient(#000 0 0) center / calc(100% - var(--s)) calc(100% - var(--s)) no-repeat;
+  mask:
+    radial-gradient(var(--r) at var(--r) var(--r), #0000 97%, #000) calc(var(--r) * -1) calc(var(--r) * -1) / var(--s) var(--s) round,
+    linear-gradient(#000 0 0) center / calc(100% - var(--s)) calc(100% - var(--s)) no-repeat;
+  filter: drop-shadow(0 6px 10px rgba(18, 18, 18, 0.12));
+}
+.dc-postmark {
+  color: var(--postmark);
+}
+.dc-stamp-in {
+  animation: dc-stamp-in 420ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both;
+}
+@keyframes dc-stamp-in {
+  from { opacity: 0; transform: translateY(-6px) scale(1.12) rotate(4deg); }
+  to { opacity: 1; transform: none; }
+}
+.dc-airmail {
+  background: repeating-linear-gradient(-45deg, #1783ff 0 8px, transparent 8px 14px, #e5484d 14px 22px, transparent 22px 28px);
+}
+
+/* Decode list rows: no dividers; the open mail becomes a solid blue block.
+   Children only use semantic vars, so re-pointing them flips the whole row. */
+.dc-row {
+  border-radius: 14px;
+  transition: background-color 120ms ease;
+}
+.dc-row:hover {
+  background: var(--bg-hover);
+}
+.dc-row.is-selected {
+  background: var(--glyph-bg);
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.88);
+  --text-muted: rgba(255, 255, 255, 0.7);
+  --bg-pill: rgba(255, 255, 255, 0.18);
+  --accent: #ffffff;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.2);
+  --accent-amber: #ffd84d;
+  color: #ffffff;
+}
+.dc-row.is-selected :focus-visible {
+  outline-color: #ffffff;
+}
+
+/* Display type: tight, confident headlines */
+.dc-display {
+  font-weight: 650;
+  letter-spacing: -0.032em;
+  line-height: 1.14;
+  text-wrap: balance;
+}
+
+.dc-dot-unread {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Verification code capsule, list OTP chip */
+.dc-code {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* HTML Email Paper & Adaptive Containers */
+.pm-mail-paper {
+  background-color: #ffffff;
+  color: #18181b;
+  border-radius: 16px;
+  padding: 28px 32px;
+  box-shadow: 0 0 0 1px rgba(18, 18, 18, 0.06);
+  overflow-x: auto;
+}
+html[data-theme="night"] .pm-mail-paper {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 30px -12px rgba(0, 0, 0, 0.6);
+}
+
+.pm-mail-paper a {
+  color: #1783ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pm-mail-paper img,
+.pm-mail-adaptive img {
+  max-width: 100%;
+  height: auto;
+}
+
+.pm-mail-paper table,
+.pm-mail-adaptive table {
+  max-width: 100% !important;
+}
+
+.pm-mail-adaptive {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  border-radius: 16px;
+  padding: 24px 28px;
+  overflow-x: auto;
+}
+
+.pm-mail-adaptive a {
+  color: var(--accent-ink);
+  text-decoration: underline;
+}
+
+/* Vue transitions */
+.fade-scale-enter-active,
+.fade-scale-leave-active {
+  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.fade-scale-enter-from,
+.fade-scale-leave-to {
+  opacity: 0;
+  transform: scale(0.97) translateY(4px);
+}
+
+.toast-slide-enter-active,
+.toast-slide-leave-active {
+  transition: all 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.toast-slide-enter-from,
+.toast-slide-leave-to {
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
+}
+
+.card-fold-enter-active,
+.card-fold-leave-active {
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.card-fold-enter-from,
+.card-fold-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* Mobile viewport, safe area & drawer transitions */
+.app-viewport {
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pb-safe-compact {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+}
+.pb-safe-footer {
+  padding-bottom: calc(0.875rem + env(safe-area-inset-bottom, 0px));
+}
+.pb-safe-card {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
+.pb-safe-reader {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 768px) {
+  .pb-safe-reader {
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.drawer-slide-enter-active,
+.drawer-slide-leave-active {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.drawer-slide-enter-from,
+.drawer-slide-leave-to {
+  transform: translateX(-100%);
+}
+
+.backdrop-fade-enter-active,
+.backdrop-fade-leave-active {
+  transition: opacity 200ms ease;
+}
+.backdrop-fade-enter-from,
+.backdrop-fade-leave-to {
+  opacity: 0;
+}
+
+.pm-touch-only {
+  display: none;
+}
+
+@media (hover: none) {
+  .pm-touch-show {
+    opacity: 0.78 !important;
+  }
+  .pm-touch-hide {
+    display: none !important;
+  }
+  .pm-touch-only {
+    display: inline-flex;
+  }
+  .pm-mb-row {
+    min-height: 36px;
+    height: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+  .pm-mail-paper,
+  .pm-mail-adaptive {
+    padding: 16px 14px;
+    border-radius: 12px;
+    word-break: break-word;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

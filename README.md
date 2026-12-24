@@ -30,7 +30,7 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 
 ## 界面预览
 
-系统内置三套独立前端与对应登录页，每套主题均支持浅色（日间）、深色（夜间）与跟随系统模式，桌面端支持三栏宽度自由拖拽调节，移动端自动切换为抽屉导航与单栏阅读视图。可在设置面板或 `/ui` 路由下实时切换。
+系统内置四套独立前端与对应登录页，每套主题均支持浅色（日间）、深色（夜间）与跟随系统模式，桌面端支持三栏宽度自由拖拽调节，移动端自动切换为抽屉导航与单栏阅读视图。可在设置面板或 `/ui` 路由下实时切换。
 
 ### Editorial（`/editorial/`）
 
@@ -49,6 +49,12 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 | 日间模式（Porcelain） | 夜间模式（Obsidian） |
 | :---: | :---: |
 | ![Obsidian Light](./docs/images/obsidian-light.png) | ![Obsidian Dark](./docs/images/obsidian-dark.png) |
+
+### Decode（`/decode/`）
+
+| 日间模式（Day） | 夜间模式（Night） |
+| :---: | :---: |
+| ![Decode Light](./docs/images/decode-light.png) | ![Decode Dark](./docs/images/decode-dark.png) |
 
 ### 域名解析与外部邮箱接入
 
@@ -91,7 +97,7 @@ flowchart LR
     end
 
     subgraph Consumers["访问端"]
-        WEB["Vue 3 Web 工作台<br/>Editorial / Cupertino / Obsidian"]
+        WEB["Vue 3 Web 工作台<br/>Editorial / Cupertino / Obsidian / Decode"]
         API["自动化脚本 / AI Agent<br/>/api/agent/*"]
     end
 
@@ -117,8 +123,8 @@ flowchart LR
 git clone https://github.com/ashvvvvv/prism-mail.git
 cd prism-mail
 
-# 构建三套前端静态产物
-for ui in frontend-editorial frontend-apple frontend-v2; do
+# 构建四套前端静态产物
+for ui in frontend-editorial frontend-apple frontend-v2 frontend-decode; do
   npm --prefix "$ui" install
   npm --prefix "$ui" run build
 done
@@ -210,7 +216,7 @@ prism-mail/
 ├── backend/
 │   ├── main.py               # FastAPI 主入口、Maildir/IMAP 同步与 REST API
 │   ├── auth_portal.py        # 登录鉴权、会话吊销与账户设置接口
-│   ├── login_themes.py       # 三套主题对应的登录页模板渲染
+│   ├── login_themes.py       # 四套主题对应的登录页模板渲染
 │   ├── ui_showcase.html      # /ui 主题预览与切换页
 │   ├── database.py           # SQLAlchemy 数据模型、加密工具与迁移逻辑
 │   └── tests/                # 后端安全、同步与 API 回归测试
@@ -218,6 +224,7 @@ prism-mail/
 ├── frontend-editorial/       # Editorial（纸墨）前端工程
 ├── frontend-apple/           # Cupertino（清透）前端工程
 ├── frontend-v2/              # Obsidian（曜石）前端工程
+├── frontend-decode/          # Decode（解码）前端工程
 ├── .env.example              # 环境变量配置示例
 ├── AGENT_API.md              # Agent API 详细参考文档
 └── LICENSE                   # MIT 开源许可证

@@ -10,7 +10,8 @@ const store = useMailStore()
 const editions = [
   { id: 'v2', name: '曜石', sub: '现代紧凑' },
   { id: 'apple', name: '清透', sub: '轻盈通透' },
-  { id: 'editorial', name: '纸墨', sub: '书页排版' }
+  { id: 'editorial', name: '纸墨', sub: '书页排版' },
+  { id: 'decode', name: '解码', sub: '像素质感' }
 ]
 
 const modeOptions = [
@@ -236,7 +237,7 @@ const close = () => {
               </a>
             </div>
 
-            <div class="grid grid-cols-3 gap-2 sm:gap-2.5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
               <button
                 v-for="ed in editions"
                 :key="ed.id"

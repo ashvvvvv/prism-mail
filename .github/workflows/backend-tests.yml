@@ -21,7 +21,7 @@ jobs:
           node-version: '22'
       - name: Build SPA frontends required by route tests
         run: |
-          for ui in frontend-v2 frontend-apple frontend-editorial; do
+          for ui in frontend-v2 frontend-apple frontend-editorial frontend-decode; do
             npm install --prefix "$ui" --no-audit --no-fund
             npm run build --prefix "$ui"
           done
