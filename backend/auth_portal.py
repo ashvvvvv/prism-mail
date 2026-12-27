@@ -20,7 +20,7 @@ from sqlalchemy import func, or_
 from starlette.concurrency import run_in_threadpool
 
 import mcp_oauth
-from account_portal_html import ACCOUNT_HTML
+from account_portal_html import render_account
 from database import (
     DATA_DIR,
     Domain,
@@ -59,13 +59,14 @@ DEFAULT_ADMIN_CAP: dict[str, Any] = {
     "max_temp_ttl_hours": 720,
 }
 PBKDF2_ITERATIONS = 260_000
-VALID_EDITIONS = ("v2", "apple", "editorial")
+VALID_EDITIONS = ("v2", "apple", "editorial", "decode")
 VALID_COLOR_MODES = ("light", "dark", "system")
 DEFAULT_VARIANTS = {
     "color_mode": "system",
     "v2": "obsidian",
     "apple": "cupertino-light",
     "editorial": "paper",
+    "decode": "day",
 }
 
 TRUSTED_PROXIES = {
@@ -141,7 +142,7 @@ def normalize_namespace(raw: Optional[str], fallback_username: str = "u") -> str
 
 
 def get_active_ui_prefs(user_id: Optional[int] = None) -> Tuple[str, dict]:
-    """Read active ui_edition ('v2' | 'apple' | 'editorial') and color_mode for a user (or primary admin)."""
+    """Read active ui_edition ('v2' | 'apple' | 'editorial' | 'decode') and color_mode for a user (or primary admin)."""
     with SessionLocal() as db:
         if user_id is not None:
             user = db.query(User).filter(User.id == int(user_id)).first()
@@ -156,7 +157,7 @@ def get_active_ui_prefs(user_id: Optional[int] = None) -> Tuple[str, dict]:
         variants = dict(DEFAULT_VARIANTS)
         saved_vars = raw.get("ui_variants")
         if isinstance(saved_vars, dict):
-            for k in ("v2", "apple", "editorial", "color_mode"):
+            for k in ("v2", "apple", "editorial", "decode", "color_mode"):
                 if isinstance(saved_vars.get(k), str) and saved_vars[k]:
                     variants[k] = saved_vars[k]
         if raw.get("color_mode") in VALID_COLOR_MODES:
@@ -714,6 +715,8 @@ def _apply_security_headers(response, path: str) -> None:
             or path.startswith("/apple/")
             or path == "/editorial"
             or path.startswith("/editorial/")
+            or path == "/decode"
+            or path.startswith("/decode/")
         ):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; "
@@ -1443,8 +1446,12 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         return HTMLResponse(render_login_for_edition(edition, variants))
 
     @app.get("/account", include_in_schema=False)
-    def account_page():
-        return HTMLResponse(ACCOUNT_HTML)
+    def account_page(request: Request):
+        edition, variants = get_active_ui_prefs(user_id=get_current_user_id(request))
+        return HTMLResponse(
+            render_account(edition, variants["color_mode"]),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/settings/ui", tags=["Settings"])
     def api_get_ui_settings(request: Request):

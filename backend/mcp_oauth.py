@@ -7,7 +7,6 @@ the exact callback allowlist, grant storage and mailbox authorization.
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
-import html
 import os
 import re
 import secrets
@@ -32,6 +31,8 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from starlette.concurrency import run_in_threadpool
 
+from mcp_consent_html import render_consent
+from portal_theme import PortalTheme, portal_theme
 from database import (
     McpOAuthClient as Client, McpOAuthGrant as Grant, SessionLocal, User,
     decrypt_secret, encrypt_secret,
@@ -113,13 +114,13 @@ def _https(url: str) -> bool:
     )
 
 
-def _user_theme(user: User) -> str:
+def _user_theme(user: User) -> PortalTheme:
     cfg = user.settings or {}
     mode = cfg.get("color_mode")
     if mode not in ("light", "dark", "system"):
         variants = cfg.get("ui_variants")
         mode = variants.get("color_mode") if isinstance(variants, dict) else None
-    return mode if mode in ("light", "dark", "system") else "system"
+    return portal_theme(cfg.get("ui_edition"), mode)
 
 
 def configured_server():
@@ -353,64 +354,15 @@ class McpOAuth:
             ))
             db.commit()
 
-        send_option = """
-<label class="optional"><input type="checkbox" name="send" value="1" autocomplete="off">
-<span><strong>同时允许 Gemini 直接发信</strong><br>勾选后，Gemini 可使用白名单内的邮箱向任意地址发信。请在 Gemini 逐封核对并确认。邮局收到有效请求就会发送，无法验证你是否点击过确认。</span></label>""" if offer_send else ""
-        # No JS, third-party content, client-supplied branding, or bearer tokens.
-        # Tokens match /account; omit form-action so browsers allow the 303 callback redirect.
-        return HTMLResponse(f"""<!doctype html>
-<html lang="zh-CN" data-theme="{theme}"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<title>MCP 授权 · PrismMail</title>
-<style>
-:root{{color-scheme:light dark;--bg:#f7f7f5;--surface:#ffffff;--sunken:#efefec;--hover:rgba(24,24,32,.05);--text:#18181b;--text-2:#52525b;--muted:#71717a;--line:rgba(24,24,32,.09);--line-strong:rgba(24,24,32,.17);--accent:#3355e0;--btn-bg:#18181b;--btn-ink:#fafafa;--shadow:0 1px 2px rgba(0,0,0,.04),0 12px 32px rgba(0,0,0,.08);--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif}}
-@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--bg:#0f0f11;--surface:#18181b;--sunken:#1e1e22;--hover:rgba(255,255,255,.06);--text:#ececee;--text-2:#b3b3ba;--muted:#8d8d96;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.16);--accent:#8fa3ff;--btn-bg:#ececee;--btn-ink:#111113;--shadow:0 0 0 1px rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.5)}}}}
-:root[data-theme="dark"]{{--bg:#0f0f11;--surface:#18181b;--sunken:#1e1e22;--hover:rgba(255,255,255,.06);--text:#ececee;--text-2:#b3b3ba;--muted:#8d8d96;--line:rgba(255,255,255,.08);--line-strong:rgba(255,255,255,.16);--accent:#8fa3ff;--btn-bg:#ececee;--btn-ink:#111113;--shadow:0 0 0 1px rgba(255,255,255,.05),0 16px 40px rgba(0,0,0,.5)}}
-*{{box-sizing:border-box}}
-body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:max(24px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));background:var(--bg);color:var(--text);font:14.5px/1.6 var(--sans);-webkit-font-smoothing:antialiased}}
-.card{{width:100%;max-width:448px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px;box-shadow:var(--shadow)}}
-.brand{{display:flex;align-items:center;gap:10px;margin-bottom:20px}}
-.mark{{width:20px;height:20px;border-radius:6px;flex:none;background:conic-gradient(from 210deg,#6d83f2,#43b6c9,#9a7cf0,#e88ab0,#6d83f2)}}
-.bname{{font-weight:650;font-size:15px;letter-spacing:-.01em}}.bsub{{color:var(--muted);font-size:13.5px}}
-h1{{margin:0 0 12px;font-size:20px;font-weight:650;line-height:1.25;letter-spacing:-.015em;text-wrap:balance}}
-p{{margin:0 0 12px;color:var(--text-2)}}
-.tag{{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;background:var(--sunken);color:var(--text);font-size:13px;font-weight:500}}
-.lbl{{margin:16px 0 6px;font-size:12.5px;color:var(--muted)}}
-.code{{margin:0 0 14px;padding:12px 14px;background:var(--sunken);border-radius:10px;color:var(--text);font:12.5px/1.6 var(--mono);overflow-wrap:anywhere;word-break:break-all}}
-.note{{margin:0 0 22px;font-size:12.5px;color:var(--muted);line-height:1.5}}
-.optional{{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;margin-bottom:22px;background:var(--sunken);border:1px solid var(--line);border-radius:10px;color:var(--text-2);font-size:13px;line-height:1.55;cursor:pointer}}
-.optional input{{flex:none;margin:3px 0 0;accent-color:var(--accent)}}
-.optional span{{min-width:0}}
-.optional strong{{display:inline-block;margin-bottom:2px;color:var(--text);font-weight:600}}
-.actions{{display:flex;justify-content:flex-end;gap:10px}}
-button{{height:38px;padding:0 16px;border-radius:8px;border:1px solid transparent;font:500 14px/1 var(--sans);cursor:pointer;transition:opacity .15s,background .15s}}
-button:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
-button[value=deny]{{background:transparent;color:var(--text);border-color:var(--line-strong)}}
-button[value=deny]:hover{{background:var(--hover)}}
-button[value=allow]{{background:var(--btn-bg);color:var(--btn-ink)}}
-button[value=allow]:hover{{opacity:.88}}
-@media(max-width:480px){{.card{{padding:22px 18px}}form button{{flex:1 1 0}}}}
-</style>
-<main class="card">
-<div class="brand"><span class="mark" aria-hidden="true"></span><span class="bname">PrismMail</span><span class="bsub">MCP 授权</span></div>
-<h1>允许此应用读取邮件吗？</h1>
-<p>当前账号 <span class="tag">@{html.escape(name)}</span>。授权后，应用可列出邮箱、搜索和阅读邮件，包括邮件中的验证码和登录链接。</p>
-<p>默认只读，范围受邮箱白名单限制。应用无法修改已有邮件、开通邮箱或触发外部同步。</p>
-<p class="lbl">回调地址（请确认是你发起的连接）</p>
-<div class="code">{html.escape(callback)}</div>
-<p class="note">授权最长 30 天有效，可在「账户与 MCP」中提前撤销。</p>
-<form method="post" action="{APPROVE_PATH}">
-<input type="hidden" name="ticket" value="{ticket}">
-{send_option}
-<div class="actions">
-<button name="decision" value="deny">拒绝</button>
-<button name="decision" value="allow">{"允许所选权限" if offer_send else "允许只读访问"}</button>
-</div>
-</form></main></html>""", headers={
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
-                                       "base-uri 'none'; frame-ancestors 'none'",
-        })
+        # No scripts, third-party branding or bearer tokens. Omit form-action
+        # so browsers allow the existing 303 callback redirect.
+        return HTMLResponse(
+            render_consent(theme, name, callback, ticket, APPROVE_PATH, offer_send),
+            headers={
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                           "base-uri 'none'; frame-ancestors 'none'",
+            },
+        )
 
     def decide(self, request: Request, ticket: str = Form(...), decision: str = Form(...),
                send: str = Form("")):
