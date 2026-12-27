@@ -3,15 +3,15 @@
 适用工程：`frontend-mobile/android`（Capacitor 9.2.1）
 - applicationId：`com.prismmail.client`
 - 应用显示名：`PrismMail`（见 `app/src/main/res/values/strings.xml`）
-- versionCode：`1`，versionName：`1.0.0`
+- versionCode 为 `2`，versionName 为 `1.0.1`
 
 ## 1. SDK 等级（`variables.gradle`）
 
 | 项 | 值 | 说明 |
 | --- | --- | --- |
 | minSdkVersion | 26 | Android 8.0（API 26），满足 8.0+ 要求；Capacitor 默认未要求更高，保持该值 |
-| compileSdkVersion | 37 | Android 16 |
-| targetSdkVersion | 37 | Android 16；边到边（edge-to-edge）行为按 API 35+ 强制规则处理 |
+| compileSdkVersion | 37 | Android SDK Platform 37 |
+| targetSdkVersion | 37 | 支持边到边布局 |
 
 ## 2. 权限（`app/src/main/AndroidManifest.xml`）
 
@@ -61,7 +61,7 @@ WebView 远程调试由 `capacitor.config.ts` 的 `android.webContentsDebuggingE
 
 ## 5. 边到边显示
 
-`MainActivity.onCreate()` 调用 `androidx.activity.EdgeToEdge.enable(this)`，适配 Android 15/16 的边到边规则；内容内边距由 AndroidX insets 分派给 WebView 层级。状态栏行为由 StatusBar 插件配置（`overlaysWebView: false`）控制。
+`MainActivity.onCreate()` 调用 `androidx.activity.EdgeToEdge.enable(this)`，适配 边到边布局；内容内边距由 AndroidX insets 分派给 WebView 层级。状态栏行为由 StatusBar 插件配置（`overlaysWebView: false`）控制。
 
 ## 6. FileProvider 文件分享
 
@@ -90,26 +90,12 @@ Manifest 保留 Capacitor 默认 provider（authority：`${applicationId}.filepr
 - 未配置签名变量时，产物为未签名 release APK，需在发布前用正式 keystore 重新签名。
 - 构建前请先配置 `JAVA_HOME` 与 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）。
 
-## 8. 本次修改 / 新增文件
+## 8. 安装验证
 
-修改：
-- `android/app/src/main/AndroidManifest.xml`（权限、备份关闭、NSC 引用）
-- `android/app/build.gradle`（版本号、签名注入、release/debug buildType、targetSdk）
-- `android/app/src/main/java/com/prismmail/client/MainActivity.java`（Cookie flush、边到边保留）
-- `android/app/src/main/res/xml/file_paths.xml`（补齐可分享目录）
-- `android/.gitignore`（忽略 keystore 文件）
-
-新增：
-- `android/app/src/release/res/xml/network_security_config.xml`
-- `android/app/src/debug/res/xml/network_security_config.xml`
-- `android/app/src/main/res/values/colors.xml`（补齐主题引用的颜色资源，消除资源链接缺失风险）
-- `android/PRISM_ANDROID.md`（本说明）
-
-未改动：`capacitor.config.ts`、`src/`、`package.json`、lockfile。
+在 `frontend-mobile` 运行 `npm run android:sync` 后进入 `android` 目录。使用专用模拟器运行 `./gradlew connectedDebugAndroidTest`。测试检查包名、启动 Activity、网页入口和首屏主题脚本，不需要登录邮箱。
 
 ## 9. 风险与限制
 
 - `cap sync` 后才会生成 `android/app/capacitor.build.gradle`、`android/capacitor.settings.gradle` 及 `assets/public` 等产物；首次构建前需先完成 `cap sync`。
 - Debug 允许明文 HTTP 仅用于开发调试，不应作为正式分发版本；Release 全程要求 HTTPS。
 - Release 未配置签名时产物为未签名 APK，不能直接上架；正式发布前需注入签名变量并验证 v2/v3 签名。
-- 测试 / androidTest 源码包名仍为模板默认的 `com.getcapacitor.myapp`，不影响 release APK 构建；如需跑仪器测试后续再对齐包名。
