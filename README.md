@@ -30,7 +30,7 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 
 ## 界面预览
 
-系统内置三套独立前端与对应登录页，每套主题均支持浅色（日间）、深色（夜间）与跟随系统模式，桌面端支持三栏宽度自由拖拽调节，移动端自动切换为抽屉导航与单栏阅读视图。可在设置面板或 `/ui` 路由下实时切换。
+系统内置四套独立前端与对应登录页，每套主题均支持浅色（日间）、深色（夜间）与跟随系统模式，桌面端支持三栏宽度自由拖拽调节，移动端自动切换为抽屉导航与单栏阅读视图。可在设置面板或 `/ui` 路由下实时切换。
 
 ### Editorial（`/editorial/`）
 
@@ -49,6 +49,12 @@ PrismMail 是一套面向个人与小团队的轻量级邮件管理系统，后�
 | 日间模式（Porcelain） | 夜间模式（Obsidian） |
 | :---: | :---: |
 | ![Obsidian Light](./docs/images/obsidian-light.png) | ![Obsidian Dark](./docs/images/obsidian-dark.png) |
+
+### Decode（`/decode/`）
+
+| 日间模式（Day） | 夜间模式（Night） |
+| :---: | :---: |
+| ![Decode Light](./docs/images/decode-light.png) | ![Decode Dark](./docs/images/decode-dark.png) |
 
 ### 域名解析与外部邮箱接入
 
@@ -91,7 +97,7 @@ flowchart LR
     end
 
     subgraph Consumers["访问端"]
-        WEB["Vue 3 Web 工作台<br/>Editorial / Cupertino / Obsidian"]
+        WEB["Vue 3 Web 工作台<br/>Editorial / Cupertino / Obsidian / Decode"]
         API["自动化脚本 / AI Agent<br/>/api/agent/*"]
     end
 
@@ -117,8 +123,8 @@ flowchart LR
 git clone https://github.com/ashvvvvv/prism-mail.git
 cd prism-mail
 
-# 构建三套前端静态产物
-for ui in frontend-editorial frontend-apple frontend-v2; do
+# 构建四套前端静态产物
+for ui in frontend-editorial frontend-apple frontend-v2 frontend-decode; do
   npm --prefix "$ui" install
   npm --prefix "$ui" run build
 done
@@ -140,7 +146,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 
 ### 2. Android 客户端
 
-`frontend-mobile/` 提供基于 Vue 3 + Capacitor 9 的 Android 客户端，复用同一套服务端接口，支持服务器配置、会话恢复、邮件管理、附件系统分享及原生返回键。
+`frontend-mobile/` 提供基于 Vue 3 + Capacitor 9 的 Android 客户端，复用同一套服务端接口，支持多邮箱收件箱、搜索、写信、附件系统分享及原生返回键。首次连接可沿用邮局保存的主题。
 
 ```bash
 cd frontend-mobile
@@ -149,7 +155,7 @@ npm test
 npm run android:debug
 ```
 
-安装包位于 `frontend-mobile/android/app/build/outputs/apk/debug/app-debug.apk`。正式 Release 构建、HTTPS 要求和签名方式见 [客户端文档](./frontend-mobile/README.md)。
+Windows PowerShell 构建步骤见 [客户端文档](./frontend-mobile/README.md#android-构建)。安装包位于 `frontend-mobile/android/app/build/outputs/apk/debug/app-debug.apk`。
 
 ### 3. Linux 生产环境部署
 
@@ -189,6 +195,8 @@ npm run android:debug
 
 使用 Gemini 网页版等需要 OAuth 的 MCP 客户端时，管理员可启用 [MCP OAuth 授权](./AGENT_API.md#oauth-mcp)。默认仅可列出邮箱、搜索和阅读邮件，无需交出长期 API 密钥。Gemini 直发需管理员单独启用并由用户在连接时明确勾选。逐封确认由 Gemini 提供，邮局收到有效调用后会立即发送。既有授权和 API Key 权限保持不变。
 
+在「账户设置 → MCP 接入」（`/account#mcp`）可复制连接地址、检查邮箱白名单和撤销 OAuth 授权。接入页和授权页沿用当前账号的界面主题及外观模式。仅在服务端启用 OAuth 后显示相应入口。
+
 REST 自动化接口使用 `Authorization: Bearer <API_KEY>`（或 `X-API-Key`）鉴权，密钥可在工作台「设置 → API 密钥」或 `/account` 页面查看与轮换。完整参数与返回结构请参阅 [AGENT_API.md](./AGENT_API.md)，运行实例亦提供 `/docs`（OpenAPI）与 `GET /api/agent/spec`。
 
 ### 常用端点
@@ -223,15 +231,16 @@ prism-mail/
 ├── backend/
 │   ├── main.py               # FastAPI 主入口、Maildir/IMAP 同步与 REST API
 │   ├── auth_portal.py        # 登录鉴权、会话吊销与账户设置接口
-│   ├── login_themes.py       # 三套主题对应的登录页模板渲染
+│   ├── login_themes.py       # 四套主题对应的登录页模板渲染
 │   ├── ui_showcase.html      # /ui 主题预览与切换页
 │   ├── database.py           # SQLAlchemy 数据模型、加密工具与迁移逻辑
 │   └── tests/                # 后端安全、同步与 API 回归测试
 ├── docs/images/              # 文档预览截图
+├── frontend-mobile/          # Capacitor Android 客户端、测试与原生工程
 ├── frontend-editorial/       # Editorial（纸墨）前端工程
 ├── frontend-apple/           # Cupertino（清透）前端工程
 ├── frontend-v2/              # Obsidian（曜石）前端工程
-├── frontend-mobile/          # Capacitor Android 客户端、测试与原生工程
+├── frontend-decode/          # Decode（解码）前端工程
 ├── .env.example              # 环境变量配置示例
 ├── AGENT_API.md              # Agent API 详细参考文档
 └── LICENSE                   # MIT 开源许可证
@@ -253,7 +262,7 @@ cd frontend-editorial
 npm run dev
 ```
 
-运行 Android 客户端测试：
+运行 Android 客户端测试
 
 ```bash
 npm --prefix frontend-mobile test
