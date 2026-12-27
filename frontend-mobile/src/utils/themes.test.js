@@ -7,9 +7,9 @@ import {
   resolveThemeVariant
 } from './themes.js'
 
-describe('themes.js — three PrismMail editions', () => {
-  it('exposes obsidian(v2), cupertino(apple), and editorial editions', () => {
-    expect(THEME_EDITIONS.map((e) => e.id)).toEqual(['v2', 'apple', 'editorial'])
+describe('themes.js — PrismMail editions', () => {
+  it('exposes the same four editions as the web workspace', () => {
+    expect(THEME_EDITIONS.map((e) => e.id)).toEqual(['v2', 'apple', 'editorial', 'decode'])
   })
 
   it('normalizes unknown editions and color modes safely', () => {
@@ -21,13 +21,15 @@ describe('themes.js — three PrismMail editions', () => {
     expect(normalizeColorMode('invalid')).toBe('system')
   })
 
-  it('resolves exact light and dark variants for all three editions', () => {
+  it('resolves exact light and dark variants for all editions', () => {
     expect(resolveThemeVariant('v2', 'light')).toBe('porcelain')
     expect(resolveThemeVariant('v2', 'dark')).toBe('obsidian')
     expect(resolveThemeVariant('apple', 'light')).toBe('cupertino-light')
     expect(resolveThemeVariant('apple', 'dark')).toBe('cupertino-dark')
     expect(resolveThemeVariant('editorial', 'light')).toBe('paper')
     expect(resolveThemeVariant('editorial', 'dark')).toBe('espresso')
+    expect(resolveThemeVariant('decode', 'light')).toBe('day')
+    expect(resolveThemeVariant('decode', 'dark')).toBe('night')
   })
 
   it('provides barColor and polarity metadata for every resolved variant', () => {
@@ -37,7 +39,9 @@ describe('themes.js — three PrismMail editions', () => {
       ['cupertino-dark', true],
       ['cupertino-light', false],
       ['espresso', true],
-      ['paper', false]
+      ['paper', false],
+      ['day', false],
+      ['night', true]
     ]) {
       const meta = getThemeMeta(variant)
       expect(meta.isDark).toBe(dark)

@@ -1,5 +1,5 @@
 /**
- * PrismMail 三套完整视觉主题定义（曜石 / 清透 / 纸墨）与系统栏色彩映射。
+ * PrismMail 工作台主题与 Android 系统栏色彩映射。
  */
 
 export const THEME_EDITIONS = [
@@ -29,6 +29,15 @@ export const THEME_EDITIONS = [
     darkVariant: 'espresso',
     lightSwatch: { bg: '#F5F2EB', sheet: '#FAF8F4', accent: '#C84B31' },
     darkSwatch: { bg: '#141311', sheet: '#171513', accent: '#E05A3F' }
+  },
+  {
+    id: 'decode',
+    name: '解码',
+    subtitle: 'Decode',
+    lightVariant: 'day',
+    darkVariant: 'night',
+    lightSwatch: { bg: '#eaecef', sheet: '#ffffff', accent: '#1783ff' },
+    darkSwatch: { bg: '#101113', sheet: '#18191b', accent: '#1a8bff' }
   }
 ]
 
@@ -40,12 +49,13 @@ export const THEME_META = {
   'cupertino-dark': { edition: 'apple', isDark: true, barColor: '#1c1c1e', canvasColor: '#121318' },
   'cupertino-light': { edition: 'apple', isDark: false, barColor: '#ffffff', canvasColor: '#f5f5f7' },
   espresso: { edition: 'editorial', isDark: true, barColor: '#171513', canvasColor: '#141311' },
-  paper: { edition: 'editorial', isDark: false, barColor: '#FAF8F4', canvasColor: '#F5F2EB' }
+  paper: { edition: 'editorial', isDark: false, barColor: '#FAF8F4', canvasColor: '#F5F2EB' },
+  day: { edition: 'decode', isDark: false, barColor: '#ffffff', canvasColor: '#eaecef' },
+  night: { edition: 'decode', isDark: true, barColor: '#18191b', canvasColor: '#101113' }
 }
 
 export function normalizeEdition(raw) {
-  if (raw === 'v2' || raw === 'apple' || raw === 'editorial') return raw
-  return 'v2'
+  return THEME_EDITIONS.some(({ id }) => id === raw) ? raw : 'v2'
 }
 
 export function normalizeColorMode(raw) {
