@@ -1,26 +1,39 @@
 package com.getcapacitor.myapp;
 
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.content.Intent;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.prismmail.client.MainActivity;
+import java.io.InputStream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-/**
- * Instrumented test, which will execute on an Android device.
- *
- * @see <a href="http://d.android.com/tools/testing">Testing documentation</a>
- */
+/** Verify the installed shell and first-paint assets without logging in. */
 @RunWith(AndroidJUnit4.class)
 public class ExampleInstrumentedTest {
 
     @Test
-    public void useAppContext() throws Exception {
-        // Context of the app under test.
-        Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+    public void launchesPrismMail() {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.prismmail.client", app.getPackageName());
+        Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+        assertNotNull(launch);
+        assertNotNull(launch.getComponent());
+        assertEquals(MainActivity.class.getName(), launch.getComponent().getClassName());
+    }
 
-        assertEquals("com.getcapacitor.app", appContext.getPackageName());
+    @Test
+    public void packagesWebEntryAndThemeBootstrap() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        for (String asset : new String[] { "public/index.html", "public/theme-init.js" }) {
+            try (InputStream stream = app.getAssets().open(asset)) {
+                assertTrue(asset, stream.read() != -1);
+            }
+        }
     }
 }
