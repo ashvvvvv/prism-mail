@@ -207,13 +207,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="gate-shell app-viewport flex items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-    <div class="w-full max-w-[380px] space-y-6 px-5">
-      <!-- 品牌区 -->
-      <div class="flex flex-col items-center gap-3 text-center">
-        <PrismWordmark class="h-6 w-auto" aria-label="PrismMail" />
-        <p class="text-[13px] text-[var(--text-secondary)]">连接你的 PrismMail 服务器</p>
-      </div>
+  <div class="gate-shell app-viewport flex overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div class="m-auto w-full max-w-[420px] space-y-6 px-5">
+      <header class="space-y-4">
+        <PrismWordmark class="h-5 w-auto" aria-label="PrismMail" />
+        <div class="steps" aria-hidden="true"><span /><span :class="{ active: mode !== 'server' }" /></div>
+        <h1 class="text-[26px] font-semibold tracking-tight">{{ mode === 'server' ? '连接你的邮局' : '登录邮箱' }}</h1>
+        <p class="text-[14px] text-[var(--text-secondary)]">
+          {{ mode === 'server' ? '输入 PrismMail 所在的域名，默认使用 HTTPS。' : '请使用这个邮局的用户名和密码。' }}
+        </p>
+      </header>
 
       <form class="pm-sheet rounded-2xl p-5 space-y-4" novalidate @submit.prevent="mode === 'server' ? confirmServer() : handleLogin()">
         <!-- 步骤一：服务器地址 -->
@@ -231,7 +234,7 @@ onMounted(() => {
                 inputmode="url"
                 autocomplete="url"
                 spellcheck="false"
-                placeholder="mail.example.com 或 https://mail.example.com"
+                placeholder="mail.example.com"
                 :aria-invalid="Boolean(serverError)"
                 :aria-describedby="serverError ? 'pg-server-error' : undefined"
                 class="w-full min-h-[44px] bg-[var(--bg-input)] border border-[var(--border-hairline)] focus:border-[var(--border-focus)] rounded-xl pl-9 pr-3 py-2.5 text-[13px] font-mono text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none transition"
@@ -368,14 +371,22 @@ onMounted(() => {
         </template>
       </form>
 
-      <p class="text-center text-[11px] leading-relaxed text-[var(--text-faint)]">
-        密码不会保存在本机；仅在你勾选“记住登录”时由服务端会话保留。
+      <p class="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+        客户端只保存服务器地址和登录会话，不保存密码。
       </p>
     </div>
   </div>
 </template>
 
 <style scoped>
+.steps { display: flex; gap: 5px; }
+.steps span { width: 32px; height: 3px; border-radius: 2px; background: var(--border-strong); }
+.steps span:first-child, .steps .active { background: var(--accent-blue); }
+.gate-shell h1 + p { margin-top: 6px; }
+.gate-shell form label { font-size: 14px; }
+.gate-shell form input:not([type="checkbox"]), .gate-shell button[type="submit"] { min-height: 48px; }
+.gate-shell button[type="submit"] { font-size: 15px; }
+html[data-edition="editorial"] .gate-shell :is(form, button, input) { border-radius: 4px; }
 .gate-shell {
   padding-top: calc(1.25rem + env(safe-area-inset-top, 0px));
   padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));

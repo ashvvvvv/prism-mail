@@ -30,6 +30,29 @@ const statusMsg = ref('')
 const statusError = ref(false)
 
 const isApiKeyMasked = computed(() => Boolean(apiKey.value && apiKey.value.includes('•')))
+const mcpResource = computed(() => {
+  const resource = store.authMe?.mcp_oauth_resource
+  if (!resource) return ''
+  try {
+    const url = new URL(resource)
+    // Only show the public OAuth resource. Never copy credentials, query strings or fragments.
+    if (url.protocol === 'https:' && url.pathname === '/mcp' &&
+        !url.username && !url.password && !url.search && !url.hash) {
+      return url.origin + '/mcp'
+    }
+  } catch {}
+  return ''
+})
+
+const copyMcpResource = async () => {
+  if (!mcpResource.value) return
+  try {
+    await copyText(mcpResource.value)
+    store.notify('已复制 MCP 地址', 'success')
+  } catch {
+    store.notify('复制失败，请长按地址手动复制', 'error')
+  }
+}
 
 const extractDetailMsg = (detail, fallback) => {
   if (typeof detail === 'string' && detail) return detail
@@ -47,19 +70,20 @@ const loadAccount = async () => {
   showRevealPrompt.value = false
   revealPassword.value = ''
   revealingKey.value = false
-  try {
-    const res = await fetch('/api/auth/me')
-    if (!res.ok) return
-    const data = await res.json()
-    username.value = data.username || 'admin'
-    apiKey.value = data.api_key || data.api_key_masked || ''
-  } catch {}
+  const data = await store.refreshAuthMe()
+  if (!data || !store.isSettingsOpen) return
+  username.value = data.username || 'admin'
+  apiKey.value = data.api_key || data.api_key_masked || ''
 }
 
 watch(
   () => store.isSettingsOpen,
   (open) => {
-    if (open) loadAccount()
+    if (open) return loadAccount()
+    currentPassword.value = ''
+    newPassword.value = ''
+    apiKey.value = ''
+    revealPassword.value = ''
   }
 )
 
@@ -191,6 +215,7 @@ const close = () => {
         <div class="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between flex-shrink-0">
           <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">设置</h2>
           <button
+            aria-label="关闭设置"
             @click="close"
             class="min-w-[44px] min-h-[44px] p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition"
           >
@@ -206,16 +231,17 @@ const close = () => {
             @logged-out="emit('logged-out')"
           />
 
-          <!-- Appearance: Theme Editions (3) & Color Mode (3) -->
+          <!-- Appearance -->
           <section class="space-y-3 pt-4 border-t border-[var(--border-hairline)]">
             <span class="text-[12px] font-semibold text-[var(--text-primary)]">界面外观</span>
 
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 v-for="ed in THEME_EDITIONS"
                 :key="ed.id"
                 type="button"
                 @click="store.setUiEdition(ed.id)"
+                :aria-pressed="store.uiEdition === ed.id"
                 :class="[
                   'relative flex flex-col items-start gap-2 p-2.5 rounded-xl border text-left transition',
                   store.uiEdition === ed.id
@@ -266,6 +292,7 @@ const close = () => {
                   :key="opt.id"
                   type="button"
                   @click="store.setColorMode(opt.id)"
+                  :aria-pressed="store.colorMode === opt.id"
                   :class="[
                     'pm-compact-btn min-h-[32px] px-2.5 rounded-md text-[11.5px] flex items-center gap-1.5 transition',
                     store.colorMode === opt.id
@@ -278,6 +305,21 @@ const close = () => {
                 </button>
               </div>
             </div>
+          </section>
+
+          <section v-if="mcpResource" aria-labelledby="mobile-mcp" class="space-y-2 pt-4 border-t border-[var(--border-hairline)]">
+            <div class="flex items-center justify-between gap-3">
+              <h3 id="mobile-mcp" class="text-[13px] font-semibold text-[var(--text-primary)]">MCP 接入</h3>
+              <button type="button" aria-label="复制 MCP 地址" @click="copyMcpResource"
+                class="pm-btn-primary inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl text-[13px] font-medium">
+                <Copy class="w-4 h-4" aria-hidden="true" />复制地址
+              </button>
+            </div>
+            <code dir="ltr" class="block select-text break-all rounded-xl bg-[var(--bg-input)] px-3 py-2.5 text-[13px] text-[var(--text-primary)]">{{ mcpResource }}</code>
+            <p class="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              将地址粘贴到支持 OAuth 的客户端，在邮局确认权限。默认只读，无需 API 密钥。
+              <span v-if="store.authMe.gemini_send_available">如需 Gemini 直发，请在授权页单独勾选。</span>
+            </p>
           </section>
 
           <!-- Account Security -->

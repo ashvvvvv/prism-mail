@@ -7,7 +7,7 @@ const store = useMailStore()
 
 <template>
   <!-- Sonner-style Toast Stack -->
-  <div class="fixed bottom-4 sm:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-[70] flex flex-col items-center sm:items-end gap-2 pointer-events-none">
+  <div role="status" class="fixed bottom-20 lg:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-[70] flex flex-col items-center sm:items-end gap-2 pointer-events-none">
     <TransitionGroup name="toast-slide">
       <div
         v-for="t in store.toasts"
@@ -26,15 +26,16 @@ const store = useMailStore()
   <Transition name="fade-scale">
     <div
       v-if="store.confirmState"
+      role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message"
       class="fixed inset-0 pm-backdrop z-[65] flex items-center justify-center p-4 select-none"
       @click.self="store.confirmState.onCancel()"
     >
       <div class="pm-modal rounded-2xl w-full max-w-xs p-5 space-y-4">
         <div class="space-y-1.5">
-          <h3 class="text-[13.5px] font-semibold text-[var(--text-primary)]">
+          <h3 id="confirm-title" class="text-[17px] font-semibold text-[var(--text-primary)]">
             {{ store.confirmState.title }}
           </h3>
-          <p class="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+          <p id="confirm-message" class="text-[14px] text-[var(--text-secondary)] leading-relaxed">
             {{ store.confirmState.message }}
           </p>
         </div>
@@ -42,14 +43,14 @@ const store = useMailStore()
         <div class="flex items-center justify-end gap-2 pt-1">
           <button
             @click="store.confirmState.onCancel()"
-            class="px-3.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition"
+            class="min-h-[46px] px-4 py-2 rounded-lg text-[14px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition"
           >
             取消
           </button>
           <button
             @click="store.confirmState.onConfirm()"
             :class="[
-              'px-4 py-1.5 rounded-lg text-[12px] font-medium transition',
+              'min-h-[46px] px-4 py-2 rounded-lg text-[14px] font-medium transition',
               store.confirmState.danger
                 ? 'bg-[var(--accent-rose)] hover:opacity-90 text-white'
                 : 'pm-btn-primary'

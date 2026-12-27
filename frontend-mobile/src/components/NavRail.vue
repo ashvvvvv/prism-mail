@@ -218,18 +218,7 @@ const handleSelectMailbox = (mb) => {
   })
 }
 
-const handleSelectFolder = (folderId) => {
-  store.isMobileNavOpen = false
-  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-    store.closeMail()
-  }
-  if (store.selectedFolder === folderId && folderId === 'inbox' && store.hasActiveScope) {
-    store.selectScope({ domainId: null, mailboxId: null, labelId: null, smartFilter: null })
-  } else {
-    store.selectedFolder = folderId
-    store.fetchMails()
-  }
-}
+const handleSelectFolder = (folderId) => store.selectFolder(folderId)
 
 const openDomainDns = (domainId) => {
   const dom = store.domains.find(d => d.id === domainId)

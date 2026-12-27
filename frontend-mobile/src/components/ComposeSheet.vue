@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, nextTick } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import { useMailStore } from '../stores/mail'
 import { X, Send } from 'lucide-vue-next'
 
@@ -13,6 +13,13 @@ const draftMailId = ref(null)
 const isSending = ref(false)
 const recipientInputRef = ref(null)
 const bodyInputRef = ref(null)
+const canSubmit = computed(() =>
+  store.canSend && !isSending.value && !store.confirmState &&
+  recipient.value.trim() && subject.value.trim() &&
+  store.allMailboxes.some(m => m.id === selectedMailboxId.value)
+)
+const fields = () => [selectedMailboxId.value, recipient.value, subject.value, bodyText.value]
+let initialFields = []
 
 watch(
   () => store.isComposeOpen,
@@ -36,6 +43,7 @@ watch(
       subject.value = preset?.subject || ''
       bodyText.value = preset?.body || ''
       draftMailId.value = preset?.draftMailId || null
+      initialFields = fields()
       await nextTick()
       if (preset?.recipient) {
         bodyInputRef.value?.focus()
@@ -43,15 +51,31 @@ watch(
         recipientInputRef.value?.focus()
       }
     } else {
+      initialFields = []
+      recipient.value = ''
+      subject.value = ''
+      bodyText.value = ''
       draftMailId.value = null
       store.composePreset = null
     }
   }
 )
 
-const closeCompose = () => {
+const closeCompose = async () => {
+  if (isSending.value || store.confirmState) return
+  if (fields().some((value, i) => value !== initialFields[i])) {
+    const discard = await store.askConfirm({
+      title: '放弃本次编辑？',
+      message: '离开后，本次修改不会保存。',
+      confirmText: '放弃编辑',
+      danger: true
+    })
+    if (!discard) return
+  }
   store.isComposeOpen = false
 }
+
+defineExpose({ closeCompose })
 
 const formatSenderOption = (mb) => {
   const hasNote = mb.name && mb.name !== mb.prefix && mb.name !== mb.address
@@ -67,7 +91,7 @@ const escapeHtml = (str) =>
     .replace(/'/g, '&#39;')
 
 const handleSend = async () => {
-  if (!recipient.value.trim() || !subject.value.trim() || !selectedMailboxId.value || isSending.value) return
+  if (!canSubmit.value || !recipientInputRef.value?.reportValidity()) return
   isSending.value = true
   const activeDraftId = draftMailId.value
   try {
@@ -89,11 +113,7 @@ const handleSend = async () => {
         }
       } catch {}
     }
-    recipient.value = ''
-    subject.value = ''
-    bodyText.value = ''
-    draftMailId.value = null
-    closeCompose()
+    store.isComposeOpen = false
   } catch (e) {
     store.notify(`发送失败: ${e.message}`, 'error')
   } finally {
@@ -106,102 +126,85 @@ const handleSend = async () => {
   <Transition name="fade-scale">
     <div
       v-if="store.isComposeOpen"
-      class="fixed inset-0 pm-backdrop z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      @click.self="closeCompose"
-      @keydown.esc.prevent="closeCompose"
+      class="fixed inset-0 pm-backdrop z-50 flex items-center justify-center sm:p-4"
+      :inert="store.confirmState ? true : undefined"
+      @click.self="closeCompose" @keydown.esc.prevent="closeCompose"
     >
-      <div class="pm-modal rounded-t-2xl sm:rounded-2xl w-full max-w-xl max-h-[92dvh] overflow-hidden flex flex-col">
-        <!-- Header -->
-        <div class="h-11 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between flex-shrink-0">
-          <span class="text-[13px] font-semibold text-[var(--text-primary)]">{{ draftMailId ? '编辑草稿' : '撰写邮件' }}</span>
-          <button
-            @click="closeCompose"
-            class="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition"
-          >
-            <X class="w-4 h-4" />
+      <section role="dialog" aria-modal="true" aria-labelledby="compose-title" class="pm-modal composer">
+        <header>
+          <button type="button" class="close" :disabled="isSending" aria-label="关闭写信" @click="closeCompose">
+            <X :size="22" />
           </button>
-        </div>
+          <h2 id="compose-title">{{ draftMailId ? '编辑草稿' : '写邮件' }}</h2>
+          <button type="button" class="pm-btn-primary send" :disabled="!canSubmit" @click="handleSend">
+            <Send :size="17" />{{ isSending ? '发送中…' : '发送' }}
+          </button>
+        </header>
 
-        <!-- Hairline Form Rows -->
-        <div class="divide-y divide-[var(--border-hairline)] text-[12.5px] flex-shrink-0">
-          <div class="flex items-center px-4 h-11 sm:h-10 gap-3">
-            <span class="w-12 text-[var(--text-muted)] flex-shrink-0">发件人</span>
-            <select
-              v-model="selectedMailboxId"
-              class="flex-1 min-w-0 truncate bg-transparent text-[var(--text-primary)] font-mono text-[12px] focus:outline-none cursor-pointer"
-            >
-              <option
-                v-for="mb in store.allMailboxes"
-                :key="mb.id"
-                :value="mb.id"
-                class="bg-[var(--bg-sheet)] text-[var(--text-primary)]"
-              >
+        <div class="compose-body">
+          <label>
+            <span>发件人</span>
+            <select v-model="selectedMailboxId" :disabled="isSending">
+              <option v-if="!store.allMailboxes.length" disabled :value="null">暂无可用邮箱</option>
+              <option v-for="mb in store.allMailboxes" :key="mb.id" :value="mb.id">
                 {{ formatSenderOption(mb) }}
               </option>
             </select>
-          </div>
-
-          <div class="flex items-center px-4 h-11 sm:h-10 gap-3">
-            <span class="w-12 text-[var(--text-muted)] flex-shrink-0">收件人</span>
+          </label>
+          <label>
+            <span>收件人</span>
             <input
-              ref="recipientInputRef"
-              v-model="recipient"
-              type="email"
-              placeholder="name@example.com"
-              class="flex-1 min-w-0 bg-transparent text-[var(--text-primary)] font-mono text-[12px] placeholder-[var(--text-muted)] focus:outline-none"
-            />
-          </div>
-
-          <div class="flex items-center px-4 h-11 sm:h-10 gap-3">
-            <span class="w-12 text-[var(--text-muted)] flex-shrink-0">主题</span>
-            <input
-              v-model="subject"
-              type="text"
-              placeholder="邮件主题"
-              class="flex-1 min-w-0 bg-transparent text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <!-- Writing Canvas -->
-        <textarea
-          ref="bodyInputRef"
-          v-model="bodyText"
-          @keydown.ctrl.enter.prevent="handleSend"
-          @keydown.meta.enter.prevent="handleSend"
-          rows="8"
-          placeholder="输入邮件内容..."
-          class="w-full flex-1 min-h-[150px] overflow-y-auto bg-transparent px-4 py-3.5 text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] border-t border-[var(--border-hairline)] focus:outline-none leading-[1.7] resize-none"
-        />
-
-        <!-- Footer -->
-        <div class="px-4 pt-3 pb-safe-footer border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between flex-shrink-0">
-          <span class="hidden sm:flex text-[11px] text-[var(--text-muted)] items-center gap-1.5">
-            <kbd class="pm-kbd">⌘</kbd>
-            <kbd class="pm-kbd">↵</kbd>
-            <span>快捷发送</span>
-          </span>
-
-          <div class="flex items-center gap-2 ml-auto">
-            <button
-              type="button"
-              @click="closeCompose"
-              class="px-3.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition"
+              ref="recipientInputRef" v-model="recipient" :disabled="isSending"
+              type="email" inputmode="email" autocapitalize="none" autocomplete="off"
+              spellcheck="false" required placeholder="name@example.com"
             >
-              取消
-            </button>
-            <button
-              type="button"
-              @click="handleSend"
-              :disabled="isSending || !recipient.trim() || !subject.trim() || !selectedMailboxId"
-              class="pm-btn-primary px-4 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40 flex items-center gap-1.5"
-            >
-              <Send class="w-3.5 h-3.5" />
-              <span>{{ isSending ? '发送中...' : '发送' }}</span>
-            </button>
-          </div>
+          </label>
+          <label>
+            <span>主题</span>
+            <input v-model="subject" :disabled="isSending" required placeholder="邮件主题">
+          </label>
+          <textarea
+            ref="bodyInputRef" v-model="bodyText" :disabled="isSending" aria-label="邮件正文"
+            @keydown.ctrl.enter.prevent="handleSend" @keydown.meta.enter.prevent="handleSend"
+            placeholder="写下邮件内容…" rows="7"
+          />
         </div>
-      </div>
+      </section>
     </div>
   </Transition>
 </template>
+
+<style scoped>
+.composer {
+  width: min(100%, 600px); height: min(90dvh, 680px); display: flex; flex-direction: column;
+  background: var(--bg-reader); border-radius: 18px; overflow: hidden; color: var(--text-primary);
+}
+header, button, label { display: flex; align-items: center; }
+header { flex: none; border-bottom: 1px solid var(--border-hairline); padding: 8px 16px 8px 6px; gap: 6px; }
+h2 { font-size: 18px; font-weight: 650; flex: 1; }
+button { min-height: 46px; justify-content: center; }
+.close { width: 46px; }
+.send { padding: 0 17px; border-radius: 14px; font-size: 15px; gap: 8px; }
+.send:disabled { opacity: .45; }
+.compose-body {
+  flex: 1; overflow-y: auto; padding: 0 20px env(safe-area-inset-bottom, 0px);
+  display: flex; flex-direction: column; overscroll-behavior: contain;
+}
+label { flex: none; gap: 16px; min-height: 56px; border-bottom: 1px solid var(--border-hairline); }
+label span { width: 3.2em; color: var(--text-secondary); font-size: 14px; }
+input, select, textarea {
+  flex: 1; width: 100%; min-width: 0; min-height: 46px; outline: none;
+  font: inherit; font-size: 16px; background: transparent;
+}
+label:focus-within { border-color: var(--accent-blue); }
+option { background: var(--bg-sheet); color: var(--text-primary); }
+textarea { line-height: 1.7; resize: none; min-height: 144px; padding: 18px 0; }
+html[data-edition="editorial"] .send { border-radius: 4px; }
+@media (max-width: 639px), (max-height: 480px) {
+  .composer.pm-modal { width: 100%; height: 100%; border-radius: 0; border: 0; }
+}
+@media (max-height: 480px) {
+  header { padding-top: 2px; padding-bottom: 2px; }
+  label { min-height: 48px; }
+}
+</style>

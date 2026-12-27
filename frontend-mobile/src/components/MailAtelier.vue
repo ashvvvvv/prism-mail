@@ -173,116 +173,63 @@ defineExpose({
 <template>
   <main class="flex-1 bg-[var(--bg-reader)] flex flex-col overflow-hidden relative">
     <div v-if="store.selectedMailDetail" class="h-full flex flex-col">
-      <!-- Minimalist Sticky Action Bar -->
-      <header class="h-12 px-3.5 sm:px-5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 flex-shrink-0">
-        <div class="flex items-center gap-1.5">
-          <button
-            @click="handleBack"
-            class="pm-compact-btn lg:hidden h-8 px-2.5 -ml-1 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1 transition"
-          >
-            <ArrowLeft class="w-3.5 h-3.5" />
-            <span>返回</span>
-          </button>
-
-          <button
-            v-if="isDraft && store.canSend"
-            type="button"
-            @click="handleEditDraft"
-            class="pm-compact-btn h-8 px-3 rounded-lg pm-btn-primary text-[12px] font-medium flex items-center gap-1.5 transition"
-            title="继续编辑草稿并发送 (R)"
-          >
-            <Pencil class="w-3.5 h-3.5" />
-            <span>编辑并发送</span>
-          </button>
-
-          <button
-            v-else-if="!isDraft && store.canSend"
-            @click="handleReply"
-            class="pm-compact-btn h-8 px-3 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-active)] border border-[var(--border-hairline)] text-[var(--text-primary)] text-[12px] font-medium flex items-center gap-1.5 transition"
-          >
-            <Reply class="w-3.5 h-3.5" />
-            <span>回复</span>
-            <kbd class="hidden sm:inline text-[10px] font-mono text-[var(--text-muted)] ml-0.5">R</kbd>
-          </button>
-
-          <button
-            @click="toggleStar"
-            :class="[
-              'h-7 w-7 rounded-lg flex items-center justify-center hover:bg-[var(--bg-hover)] transition',
-              store.selectedMailDetail.is_starred ? 'text-[var(--accent-amber)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            ]"
-            title="星标"
-          >
-            <Star class="w-3.5 h-3.5" :fill="store.selectedMailDetail.is_starred ? 'currentColor' : 'none'" />
-          </button>
-
-          <button
-            @click="handleDelete"
-            class="h-7 w-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--accent-rose)] hover:bg-[var(--bg-hover)] transition"
-            title="移至废纸篓"
-          >
-            <Trash2 class="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div class="flex items-center gap-2 text-[var(--text-muted)]">
-          <!-- HTML Paper vs Adaptive Toggle -->
-          <button
-            v-if="store.selectedMailDetail.body_html && store.theme === 'obsidian'"
-            @click="htmlPaperMode = !htmlPaperMode"
-            class="h-7 px-2.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] text-[11px] flex items-center gap-1.5 transition text-[var(--text-secondary)]"
-            title="切换信纸底色"
-          >
-            <Sun v-if="htmlPaperMode" class="w-3 h-3" />
-            <Moon v-else class="w-3 h-3" />
-            <span>{{ htmlPaperMode ? '白纸' : '暗底' }}</span>
-          </button>
-
-          <div class="hidden sm:flex items-center h-7 bg-[var(--bg-subtle)] rounded-lg border border-[var(--border-hairline)] px-1">
-            <button @click="zoomOut" class="p-1 hover:text-[var(--text-primary)] transition" title="缩小">
-              <ZoomOut class="w-3 h-3" />
-            </button>
-            <span class="px-1.5 text-[10.5px] font-mono tabular-nums text-[var(--text-secondary)]">
-              {{ Math.round(zoom * 100) }}%
-            </span>
-            <button @click="zoomIn" class="p-1 hover:text-[var(--text-primary)] transition" title="放大">
-              <ZoomIn class="w-3 h-3" />
-            </button>
-          </div>
-        </div>
+      <header class="reader-bar">
+        <button class="lg:hidden" @click="handleBack" aria-label="返回邮件列表">
+          <ArrowLeft :size="22" />
+        </button>
+        <span class="grow">{{ isDraft ? '草稿' : '邮件详情' }}</span>
+        <button
+          v-if="store.selectedMailDetail.body_html && store.isDarkTheme"
+          @click="htmlPaperMode = !htmlPaperMode"
+          :aria-label="htmlPaperMode ? '切换为深色信纸' : '切换为白色信纸'"
+        >
+          <Moon v-if="htmlPaperMode" :size="19" /><Sun v-else :size="19" />
+        </button>
+        <button
+          @click="toggleStar" :aria-pressed="store.selectedMailDetail.is_starred"
+          :aria-label="store.selectedMailDetail.is_starred ? '取消星标' : '添加星标'"
+        >
+          <Star :size="20" :fill="store.selectedMailDetail.is_starred ? 'currentColor' : 'none'" />
+        </button>
+        <button
+          v-if="store.selectedMailDetail.folder !== 'trash'"
+          @click="handleDelete" aria-label="移至废纸篓"
+        >
+          <Trash2 :size="19" />
+        </button>
       </header>
 
       <!-- Scrollable Editorial Canvas -->
-      <div class="flex-1 overflow-y-auto px-4 sm:px-6 md:px-10 pt-5 md:pt-7 pb-safe-reader">
+      <div class="reader-page flex-1 overflow-y-auto px-5 sm:px-6 md:px-10 py-6">
         <div class="max-w-3xl mx-auto space-y-6">
           <!-- Subject & Sender Editorial Header -->
           <div class="space-y-4 pb-5 border-b border-[var(--border-hairline)]">
-            <h1 class="text-[19px] md:text-[21px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] leading-snug">
+            <h1 class="text-[23px] md:text-[25px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] leading-snug">
               {{ store.selectedMailDetail.subject || '(无主题)' }}
             </h1>
 
-            <div class="flex items-center justify-between gap-4 flex-wrap">
-              <div class="flex items-center gap-3 min-w-0">
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <div class="flex items-center gap-3 min-w-0 max-w-full">
                 <div class="w-9 h-9 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-strong)] flex items-center justify-center text-[13px] font-semibold text-[var(--text-primary)] flex-shrink-0">
                   {{ senderInfo.name.charAt(0).toUpperCase() }}
                 </div>
                 <div class="min-w-0 space-y-0.5">
-                  <div class="flex items-center gap-2 text-[13px] truncate">
+                  <div class="flex flex-wrap gap-x-2 text-[15px] break-all">
                     <span class="font-semibold text-[var(--text-primary)]">{{ senderInfo.name }}</span>
                     <button
                       v-if="senderInfo.email && senderInfo.email !== senderInfo.name"
                       @click="copyAddress(senderInfo.email)"
-                      class="text-[11.5px] font-mono text-[var(--text-muted)] hover:text-[var(--text-secondary)] truncate transition"
+                      class="address"
                       title="点击复制发件人地址"
                     >
                       {{ senderInfo.email }}
                     </button>
                   </div>
-                  <div class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] font-mono truncate">
-                    <span>收件</span>
+                  <div class="flex items-baseline gap-1.5 text-[13px] text-[var(--text-secondary)]">
+                    <span class="shrink-0">收件</span>
                     <button
                       @click="copyAddress(store.selectedMailDetail.recipient)"
-                      class="text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                      class="address"
                       title="点击复制收件邮箱"
                     >
                       {{ store.selectedMailDetail.recipient }}
@@ -323,20 +270,19 @@ defineExpose({
 
           <!-- Mail Body -->
           <div
-            class="transition-transform origin-top-left"
-            :style="{ transform: `scale(${zoom})` }"
+            :style="{ zoom }"
           >
             <SafeMailHtml
               v-if="store.selectedMailDetail.body_html"
               :html="store.selectedMailDetail.body_html"
               :class="[
                 'text-[14px] leading-relaxed',
-                htmlPaperMode || store.theme === 'porcelain' ? 'pm-mail-paper' : 'pm-mail-adaptive'
+                htmlPaperMode || !store.isDarkTheme ? 'pm-mail-paper' : 'pm-mail-adaptive'
               ]"
             />
             <div
               v-else
-              class="text-[var(--text-primary)] text-[14px] whitespace-pre-wrap leading-[1.75] font-sans py-1"
+              class="text-[var(--text-primary)] text-[16px] whitespace-pre-wrap leading-[1.75] font-sans py-1"
             >{{ store.selectedMailDetail.body_text }}</div>
 
             <!-- Attachments -->
@@ -371,6 +317,15 @@ defineExpose({
           </div>
         </div>
       </div>
+      <footer class="reader-bar">
+        <button @click="zoomOut" aria-label="缩小" :disabled="zoom <= 0.8"><ZoomOut :size="19" /></button>
+        <button @click="zoom = 1" aria-label="还原缩放">{{ Math.round(zoom * 100) }}%</button>
+        <button @click="zoomIn" aria-label="放大" :disabled="zoom >= 1.4"><ZoomIn :size="19" /></button>
+        <button v-if="store.canSend" class="pm-btn-primary reply" @click="handleReply">
+          <Pencil v-if="isDraft" :size="18" /><Reply v-else :size="18" />
+          {{ isDraft ? '继续编辑' : '回复' }}
+        </button>
+      </footer>
     </div>
 
     <!-- Mobile / Async Detail Loading State -->
@@ -385,7 +340,8 @@ defineExpose({
         </button>
       </header>
       <div class="flex-1 flex items-center justify-center text-[var(--text-muted)]">
-        <Loader2 class="w-5 h-5 animate-spin opacity-60" />
+        <Loader2 v-if="store.isLoadingDetail" class="w-5 h-5 animate-spin opacity-60" aria-label="正在加载邮件" />
+        <button v-else class="p-4" @click="store.selectMail(store.selectedMail)">邮件加载失败，点击重试</button>
       </div>
     </div>
 
@@ -417,3 +373,32 @@ defineExpose({
     </div>
   </main>
 </template>
+
+<style scoped>
+.reader-bar {
+  display: flex; align-items: center; flex: none;
+  padding: 6px 12px; background: var(--bg-sheet); border-bottom: 1px solid var(--border-hairline);
+  font-weight: 550; font-size: 15px;
+}
+.reader-bar button {
+  min-width: 44px; min-height: 46px; font-size: 13px;
+  color: var(--text-secondary); border-radius: 12px;
+}
+.reader-bar svg { margin: auto; }
+.reader-bar button:hover { background: var(--bg-hover); }
+.reader-bar button:disabled { opacity: .4; }
+.reader-bar button[aria-pressed="true"] { color: var(--accent-amber); }
+.reader-page h1 { text-wrap: balance; }
+.reader-page { overflow-wrap: anywhere; overscroll-behavior: contain; }
+.address { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; text-align: left; min-width: 0; }
+footer.reader-bar {
+  padding: 8px 18px calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border-hairline); border-bottom: none;
+}
+.reader-bar .reply {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 18px; margin-left: auto;
+  background: var(--btn-primary-bg); color: var(--btn-primary-text); font-size: 15px;
+}
+.reader-bar .reply:hover { background: var(--btn-primary-hover); }
+html[data-edition="editorial"] .reply { border-radius: 4px; }
+</style>
