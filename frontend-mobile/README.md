@@ -9,12 +9,19 @@
 - 邮件阅读、验证码复制、回复、写信、草稿续写、附件下载与系统分享。
 - 外部邮箱同步、临时邮箱、域名与邮箱管理（由服务端账户权限决定）。
 - 修改用户名/密码、API Key 二次解锁/复制/轮换。
-- 浅色、深色、跟随系统；Android 返回键、应用恢复刷新、离线提示和状态栏联动。
+- 曜石、清透、纸墨和解码四套主题，支持浅色、深色、跟随系统及状态栏联动。
 - 邮件 HTTP 外链通过系统浏览器打开，HTML 继续使用 DOMPurify 和 Shadow DOM 隔离。
+
+## 手机上手
+
+1. 输入邮局的 HTTPS 根地址并登录。首次使用会读取服务端保存的主题。在「设置 → 界面外观」可以切换主题和外观模式。
+2. 在底部切换收件箱、星标、已发送和草稿。切换时保留邮箱和搜索条件。点验证码即可复制，点邮件正文打开阅读页。
+3. 有发信权限时可以写信、回复和续写草稿。若内容已修改，返回键和关闭按钮都会询问是否放弃。关闭不会自动保存到服务器。
+4. 服务器启用 MCP OAuth 后，打开「设置 → MCP 接入」复制地址。在支持 OAuth 的客户端中粘贴地址，再到邮局授权。这个操作只复制公开地址。授权默认为只读，直发需要另行勾选。白名单与授权撤销仍在网页版的 `/account#mcp` 管理。
 
 ## 数据与安全边界
 
-- 仅持久化服务器 origin，不保存用户名、密码或 API Key。
+- 本地保存服务器 origin 和外观选项，不保存登录密码或 API Key。
 - 登录会话由服务端 `HttpOnly` Cookie 和 Android CookieManager 管理；应用退到后台时主动 flush。
 - 请求自动携带 `X-Requested-With: PrismMail`，兼容服务端现有 CSRF 校验。
 - 仅申请 `INTERNET` 和 `ACCESS_NETWORK_STATE`，禁用 Android 自动备份。
@@ -26,7 +33,7 @@
 
 - Node.js 24（Node 18+ 可尝试，但本项目使用 Node 24 验证）
 - JDK 21
-- Android SDK Platform 37、Build Tools、Platform Tools
+- Android SDK Platform 37、Build Tools 36.0.0、Platform Tools
 - Capacitor CLI 9.2.1（已列入 devDependencies）
 
 构建前请确保已正确配置 `JAVA_HOME`、`ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）。
@@ -52,12 +59,22 @@ npm run dev
 
 ```bash
 cd frontend-mobile
-npx cap sync android
+npm run android:sync
 cd android
 ./gradlew assembleDebug assembleRelease
 ```
 
-也可使用 npm 脚本：
+在 Windows PowerShell 中，从仓库根目录运行
+
+```powershell
+Set-Location frontend-mobile
+npm.cmd ci
+npm.cmd run android:sync
+Set-Location android
+.\gradlew.bat assembleDebug
+```
+
+在 macOS 或 Linux 的 `frontend-mobile` 目录也可运行
 
 ```bash
 npm run android:debug
@@ -96,4 +113,4 @@ export PRISM_ANDROID_KEY_PASSWORD='replace-me'
 - 当前版本为在线客户端，不包含离线邮件数据库；断网时已有界面保留，但新请求需要网络恢复。
 - 不包含 FCM 后台新邮件推送；回到应用时会自动刷新邮件和未读数。
 - 附件通过系统分享面板交给其他应用打开或保存，客户端自身不申请全盘存储权限。
-- Android 8.0（API 26）及以上；应用 ID `com.prismmail.client`，版本 `1.0.0`。
+- Android 8.0（API 26）及以上；应用 ID `com.prismmail.client`，版本 `1.0.1`。
