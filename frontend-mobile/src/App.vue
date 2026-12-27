@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useMailStore } from './stores/mail'
+import { isNative } from './services/mobileClient'
 import NavRail from './components/NavRail.vue'
 import MailStream from './components/MailStream.vue'
 import MailAtelier from './components/MailAtelier.vue'
@@ -23,6 +24,8 @@ const emit = defineEmits(['change-server', 'logged-out'])
 const store = useMailStore()
 const streamRef = ref(null)
 const atelierRef = ref(null)
+const composeRef = ref(null)
+defineExpose({ closeCompose: () => composeRef.value?.closeCompose() })
 
 const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth < 1024 : false)
 
@@ -37,7 +40,7 @@ const handleViewportResize = () => {
 watch(
   () => store.selectedMail,
   (mail, prev) => {
-    if (isMobile.value && mail && !prev && !window.history.state?.prismReader) {
+    if (!isNative && isMobile.value && mail && !prev && !window.history.state?.prismReader) {
       window.history.pushState({ prismReader: 1 }, '')
     }
   }
@@ -264,7 +267,7 @@ onBeforeUnmount(() => {
 
     <!-- Overlays & Sheets -->
     <CommandPalette />
-    <ComposeSheet />
+    <ComposeSheet ref="composeRef" />
     <DomainSheet />
     <ExternalSheet />
     <SettingsSheet

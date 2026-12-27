@@ -17,6 +17,7 @@ import {
 
 const store = useMailStore()
 const phase = ref('booting')
+const workspace = ref(null)
 const initialServer = ref('')
 const online = ref(true)
 const resumeError = ref('')
@@ -86,9 +87,15 @@ const closeTopmostOrExit = async () => {
     store.confirmState.onCancel?.()
     return
   }
+  if (store.isCommandOpen) {
+    store.isCommandOpen = false
+    return
+  }
+  if (store.isComposeOpen) {
+    await workspace.value?.closeCompose()
+    return
+  }
   const modalFlags = [
-    'isCommandOpen',
-    'isComposeOpen',
     'isDomainModalOpen',
     'isExternalModalOpen',
     'isSettingsOpen',
@@ -109,6 +116,10 @@ const closeTopmostOrExit = async () => {
   }
   if (store.selectedMail) {
     store.closeMail()
+    return
+  }
+  if (store.isMailActionsOpen) {
+    store.isMailActionsOpen = false
     return
   }
   await NativeApp.exitApp()
@@ -197,6 +208,7 @@ onBeforeUnmount(() => {
         <span>当前离线，邮件操作将在网络恢复后可用</span>
       </div>
       <App
+        ref="workspace"
         :online="online"
         @change-server="handleChangeServer"
         @logged-out="handleLoggedOut"

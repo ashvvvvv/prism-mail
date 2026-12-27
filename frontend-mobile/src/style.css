@@ -230,6 +230,71 @@ html[data-theme="espresso"] {
   --backdrop-bg: rgba(10, 9, 8, 0.68);
 }
 
+/* Decode uses the same day/night palettes as the web workspace. */
+html[data-theme="day"] {
+  color-scheme: light;
+  --bg-canvas: #eaecef;
+  --bg-sheet: #ffffff;
+  --bg-reader: #ffffff;
+  --bg-subtle: rgba(18, 18, 18, 0.028);
+  --bg-hover: rgba(18, 18, 18, 0.045);
+  --bg-active: rgba(18, 18, 18, 0.068);
+  --bg-input: rgba(18, 18, 18, 0.04);
+  --bg-elevated: rgba(255, 255, 255, 0.97);
+  --bg-pill: rgba(18, 18, 18, 0.055);
+  --border-hairline: rgba(18, 18, 18, 0.075);
+  --border-strong: rgba(18, 18, 18, 0.13);
+  --border-focus: #1783ff;
+  --text-primary: #121212;
+  --text-secondary: #55595f;
+  --text-muted: #8d9390;
+  --text-faint: #c3c3c3;
+  --accent-ink: #0a63c9;
+  --btn-primary-bg: #121212;
+  --btn-primary-hover: #2c2d30;
+  --btn-primary-text: #ffffff;
+  --accent-blue: #1783ff;
+  --accent-emerald: #14915a;
+  --accent-amber: #c98500;
+  --accent-rose: #e5484d;
+  --sheet-shadow: 0 0 0 1px rgba(18, 18, 18, 0.04), 0 8px 28px -12px rgba(18, 18, 18, 0.1);
+  --modal-shadow: 0 0 0 1px rgba(18, 18, 18, 0.06), 0 28px 64px -16px rgba(18, 18, 18, 0.22);
+  --backdrop-bg: rgba(18, 18, 18, 0.28);
+  --prism-dot: var(--accent-blue);
+}
+
+html[data-theme="night"] {
+  color-scheme: dark;
+  --bg-canvas: #101113;
+  --bg-sheet: #18191b;
+  --bg-reader: #18191b;
+  --bg-subtle: rgba(255, 255, 255, 0.03);
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.082);
+  --bg-input: rgba(255, 255, 255, 0.045);
+  --bg-elevated: rgba(30, 31, 34, 0.97);
+  --bg-pill: rgba(255, 255, 255, 0.07);
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --border-focus: #1a8bff;
+  --text-primary: #eeeff1;
+  --text-secondary: #a9adb3;
+  --text-muted: #7b8086;
+  --text-faint: #4a4d52;
+  --accent-ink: #6fb4ff;
+  --btn-primary-bg: #eeeff1;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-text: #121212;
+  --accent-blue: #1a8bff;
+  --accent-emerald: #4ec87e;
+  --accent-amber: #e8a838;
+  --accent-rose: #f06a6e;
+  --sheet-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 18px 44px -14px rgba(0, 0, 0, 0.6);
+  --modal-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 32px 72px -16px rgba(0, 0, 0, 0.75);
+  --backdrop-bg: rgba(0, 0, 0, 0.55);
+  --prism-dot: var(--accent-blue);
+}
+
 html[data-edition="editorial"] h1,
 html[data-edition="editorial"] h2 {
   font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
