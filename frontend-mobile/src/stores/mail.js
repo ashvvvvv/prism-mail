@@ -9,6 +9,7 @@ import {
 } from '../utils/themes.js'
 
 let toastSeq = 1
+let mailRequestSeq = 0
 let schemeMediaBound = false
 
 function formatApiDetail(detail, fallbackMsg = '请求失败') {
@@ -28,8 +29,11 @@ async function assertOkJson(res, fallbackMsg = '请求失败') {
   return data
 }
 
-const initialEdition = normalizeEdition(localStorage.getItem('prism_ui_edition'))
-const initialColorMode = normalizeColorMode(localStorage.getItem('prism_color_mode'))
+function savedAppearance() {
+  const uiEdition = normalizeEdition(localStorage.getItem('prism_ui_edition'))
+  const colorMode = normalizeColorMode(localStorage.getItem('prism_color_mode'))
+  return { uiEdition, colorMode, theme: resolveThemeVariant(uiEdition, colorMode) }
+}
 
 // Before /api/auth/me answers we stay conservative: only reading is assumed.
 const DEFAULT_CAPABILITIES = {
@@ -53,9 +57,7 @@ let nowTimer = null
 
 export const useMailStore = defineStore('mail', {
   state: () => ({
-    uiEdition: initialEdition,
-    colorMode: initialColorMode,
-    theme: resolveThemeVariant(initialEdition, initialColorMode),
+    ...savedAppearance(),
     user: null,
     branding: null,
     domains: [],
@@ -78,6 +80,10 @@ export const useMailStore = defineStore('mail', {
     selectedMail: null,
     selectedMailDetail: null,
     isLoadingMails: false,
+    mailRequest: 0,
+    mailListKey: '',
+    mailListError: null,
+    isMailActionsOpen: false,
     isLoadingDetail: false,
     searchQuery: '',
     streamUnreadOnly: false,
@@ -844,32 +850,61 @@ export const useMailStore = defineStore('mail', {
       } catch {}
     },
 
-    async fetchMails(forceSync = false) {
+    selectFolder(folderId) {
+      this.isMobileNavOpen = false
+      this.isMailActionsOpen = false
+      if (window.innerWidth < 1024) this.closeMail()
+      if (this.selectedFolder === folderId && folderId === 'inbox' && this.hasActiveScope) {
+        return this.selectScope()
+      }
+      this.selectedFolder = folderId
+      return this.fetchMails()
+    },
+
+    async fetchMails(forceSync = false, append = false) {
+      if (append && (this.isLoadingMails || this.mails.length >= this.totalMails)) return
+      const params = new URLSearchParams({ folder: this.selectedFolder })
+      this.appendScopeParams(params)
+      if (this.searchQuery) params.set('search', this.searchQuery)
+      const key = params.toString()
+      if (key !== this.mailListKey) {
+        this.closeMail()
+        this.mails = []
+        this.totalMails = 0
+        this.mailListKey = key
+        append = false
+        this.isMailActionsOpen = false
+      }
+      // A slow previous folder/search response must never replace the visible scope.
+      const request = ++mailRequestSeq
+      this.mailRequest = request
+      this.mailListError = null
       this.isLoadingMails = true
       try {
-        const params = new URLSearchParams({
-          folder: this.selectedFolder,
-          limit: '100',
-          offset: '0'
-        })
-        if (forceSync === true) {
-          params.append('force_sync', 'true')
-        }
-        this.appendScopeParams(params)
-        if (this.searchQuery) {
-          params.append('search', this.searchQuery)
-        }
+        params.set('limit', '100')
+        params.set('offset', append ? String(this.mails.length) : '0')
+        if (forceSync === true) params.set('force_sync', 'true')
         const res = await fetch(`/api/mails?${params.toString()}`)
-        if (!res.ok) return
-        const data = await res.json()
-        this.mails = data.items || []
+        const data = await assertOkJson(res, '邮件加载失败')
+        if (request !== this.mailRequest) return
+        const page = data.items || []
+        if (append) {
+          const seen = new Set(this.mails.map(m => m.id))
+          for (const mail of page) {
+            if (seen.has(mail.id)) continue
+            this.mails.push(mail)
+            seen.add(mail.id)
+          }
+        } else {
+          this.mails = page
+        }
         this.totalMails = data.total || 0
 
         if (this.selectedMail) {
           const updated = this.mails.find(m => m.id === this.selectedMail.id)
           if (updated) {
             this.selectedMail = updated
-          } else {
+          } else if (this.totalMails <= this.mails.length) {
             this.selectedMail = null
             this.selectedMailDetail = null
           }
@@ -878,9 +913,9 @@ export const useMailStore = defineStore('mail', {
           this.notify('收件箱已同步', 'success')
         }
       } catch (e) {
-        console.error('Failed to fetch mails', e)
+        if (request === this.mailRequest) this.mailListError = { forceSync, append }
       } finally {
-        this.isLoadingMails = false
+        if (request === this.mailRequest) this.isLoadingMails = false
       }
     },
 
