@@ -11,17 +11,18 @@ https://mail.example.com/mcp
 ## Gemini web and other OAuth clients
 
 Ask your administrator to enable [MCP OAuth](../../../AGENT_API.md#oauth-mcp).
-Check your mailbox allowlist on `/account`. In Gemini's **Connectors → Custom**,
+Open **MCP 接入** (`/account#mcp`) to check your mailbox allowlist and copy the OAuth address.
+You can also copy the address from **设置 → MCP 接入** on Android. In Gemini's **Connectors → Custom**,
 enter only the MCP URL, then review the account and callback on PrismMail's
 consent page. The default is read-only. For Gemini direct send, the site and
 account must permit it and you must explicitly check the send option when
 linking. Existing grants remain read-only. Review the exact sender, recipient,
 subject and body in Gemini for every email. The server cannot verify a click
-and sends immediately on an authorized call. Revoke OAuth access from `/account`.
+and sends immediately on an authorized call. Revoke OAuth access from `/account#mcp`.
 
 ## Prerequisites for API key clients
 
-1. Log in to your PrismMail Web UI and open **`/account`**.
+1. Log in to your PrismMail Web UI and open **MCP 接入** (`/account#mcp`).
 2. Review your **AI Agent 权限策略** toggles (`allow_triage`, `allow_provision`, `allow_sync`, `allowed_addresses`).
 3. Copy your API key (`pm_live_...`).
 4. Send `Authorization: Bearer <API_KEY>`. Session cookies and `X-API-Key` alone are rejected with `401`.

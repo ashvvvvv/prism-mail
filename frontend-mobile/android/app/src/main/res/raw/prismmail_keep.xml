@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Capacitor generates the Cordova configuration at sync time. Cordova looks it up by name. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@xml/config" />

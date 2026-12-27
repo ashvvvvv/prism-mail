@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Release network security configuration.
+    - Cleartext HTTP is disabled by default.
+    - Trusted CAs are limited to the system CA store; user-added CAs are NOT trusted.
+    - No debug-overrides are declared, so TLS certificate validation is never relaxed.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

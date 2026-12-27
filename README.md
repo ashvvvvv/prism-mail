@@ -144,7 +144,20 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 
 启动后访问 `http://127.0.0.1:8000`，使用用户名 `admin` 与 `PRISM_INIT_PASSWORD` 登录。若未指定 `PRISM_INIT_PASSWORD`，首次启动会自动生成初始密码并写入 `backend/.initial_admin_credentials`（权限 `0600`）。
 
-### 2. Linux 生产环境部署
+### 2. Android 客户端
+
+`frontend-mobile/` 提供基于 Vue 3 + Capacitor 9 的 Android 客户端，复用同一套服务端接口，支持多邮箱收件箱、搜索、写信、附件系统分享及原生返回键。首次连接可沿用邮局保存的主题。
+
+```bash
+cd frontend-mobile
+npm ci
+npm test
+npm run android:debug
+```
+
+Windows PowerShell 构建步骤见 [客户端文档](./frontend-mobile/README.md#android-构建)。安装包位于 `frontend-mobile/android/app/build/outputs/apk/debug/app-debug.apk`。
+
+### 3. Linux 生产环境部署
 
 1. 将仓库部署至 `/opt/prism-mail`，按上述步骤构建前端并安装 `backend/.venv` 依赖。
 2. 参考根目录 [.env.example](./.env.example) 配置环境变量，确保运行用户对 `/var/vmail`、`/etc/postfix/vmailbox`、`/etc/postfix/virtual` 与 `/etc/dovecot/users` 具备读写权限。
@@ -181,6 +194,8 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 ## Agent API
 
 使用 Gemini 网页版等需要 OAuth 的 MCP 客户端时，管理员可启用 [MCP OAuth 授权](./AGENT_API.md#oauth-mcp)。默认仅可列出邮箱、搜索和阅读邮件，无需交出长期 API 密钥。Gemini 直发需管理员单独启用并由用户在连接时明确勾选。逐封确认由 Gemini 提供，邮局收到有效调用后会立即发送。既有授权和 API Key 权限保持不变。
+
+在「账户设置 → MCP 接入」（`/account#mcp`）可复制连接地址、检查邮箱白名单和撤销 OAuth 授权。接入页和授权页沿用当前账号的界面主题及外观模式。仅在服务端启用 OAuth 后显示相应入口。
 
 REST 自动化接口使用 `Authorization: Bearer <API_KEY>`（或 `X-API-Key`）鉴权，密钥可在工作台「设置 → API 密钥」或 `/account` 页面查看与轮换。完整参数与返回结构请参阅 [AGENT_API.md](./AGENT_API.md)，运行实例亦提供 `/docs`（OpenAPI）与 `GET /api/agent/spec`。
 
@@ -221,6 +236,7 @@ prism-mail/
 │   ├── database.py           # SQLAlchemy 数据模型、加密工具与迁移逻辑
 │   └── tests/                # 后端安全、同步与 API 回归测试
 ├── docs/images/              # 文档预览截图
+├── frontend-mobile/          # Capacitor Android 客户端、测试与原生工程
 ├── frontend-editorial/       # Editorial（纸墨）前端工程
 ├── frontend-apple/           # Cupertino（清透）前端工程
 ├── frontend-v2/              # Obsidian（曜石）前端工程
@@ -244,6 +260,12 @@ python -m pytest backend/tests/ -q
 ```bash
 cd frontend-editorial
 npm run dev
+```
+
+运行 Android 客户端测试
+
+```bash
+npm --prefix frontend-mobile test
 ```
 
 ## 许可证

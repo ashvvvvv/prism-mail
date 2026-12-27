@@ -20,7 +20,7 @@ from sqlalchemy import func, or_
 from starlette.concurrency import run_in_threadpool
 
 import mcp_oauth
-from account_portal_html import ACCOUNT_HTML
+from account_portal_html import render_account
 from database import (
     DATA_DIR,
     Domain,
@@ -1446,8 +1446,12 @@ def register_auth_middleware_and_routes(app: FastAPI) -> None:
         return HTMLResponse(render_login_for_edition(edition, variants))
 
     @app.get("/account", include_in_schema=False)
-    def account_page():
-        return HTMLResponse(ACCOUNT_HTML)
+    def account_page(request: Request):
+        edition, variants = get_active_ui_prefs(user_id=get_current_user_id(request))
+        return HTMLResponse(
+            render_account(edition, variants["color_mode"]),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/settings/ui", tags=["Settings"])
     def api_get_ui_settings(request: Request):

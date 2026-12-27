@@ -3,7 +3,7 @@
 PrismMail 为 AI Agent（Claude Code、Cursor、Antigravity、Claude Desktop、Cherry Studio、Dify、n8n、OpenClaw / Hermes）与自动化脚本提供**原生 Remote MCP 服务 (`/mcp`)**、**跨平台 Agent Skill (`skills/prism-mail/`)** 以及**底层 REST API (`/api/agent/*`)**。
 
 - **推荐接入方式**：原生 Streamable HTTP MCP 端点 `https://mail.example.com/mcp` + 配套 Skill [`skills/prism-mail/SKILL.md`](./skills/prism-mail/SKILL.md)
-- **客户端 60 秒配置速查**：登录 Web 端 `/account` 打开 **「60 秒接入 AI Agent（MCP）」** 面板，或查阅 [`skills/prism-mail/references/client-configs.md`](./skills/prism-mail/references/client-configs.md)
+- 登录 Web 端 `/account#mcp` 打开 **「MCP 接入」**。可直接复制 OAuth 地址，或在「使用 API 密钥连接」中选取配置。详细步骤见 [`skills/prism-mail/references/client-configs.md`](./skills/prism-mail/references/client-configs.md)
 - **交互式 OpenAPI 文档**：`https://mail.example.com/docs`
 - **旧版自描述端点**：`GET /api/agent/spec`（**已废弃 / Deprecated**，请改用原生 `/mcp` 协议的 `tools/list` 工具发现或 `/docs`）
 
@@ -45,10 +45,10 @@ Gemini 选项只允许 Google 正式、测试及沙箱回调域名下符合 `/r/
 
 **用户操作**
 
-1. 在「账户与 MCP」中检查邮箱白名单。留空时，客户端可读取账号允许访问的所有邮箱，正文可能含敏感信息。
-2. 复制「MCP 授权」下的地址。在 [Gemini 网页版](https://gemini.google.com/apps) 的自定义应用中填入地址，使用自动注册。保留 Client ID 和 Client secret 为空。
+1. 在「账户设置 → MCP 接入」中点击「检查邮箱白名单」。留空时，客户端可读取账号允许访问的所有邮箱，正文可能含敏感信息。
+2. 复制「通过 OAuth 连接」下的地址。Android 客户端也可以在「设置 → MCP 接入」复制。在 [Gemini 网页版](https://gemini.google.com/apps) 的自定义应用中填入地址，使用自动注册。保留 Client ID 和 Client secret 为空。
 3. 只批准自己发起的连接。请在邮局确认当前账号和完整回调地址。默认仅可读取。要直发时请重新连接，在授权页勾选「同时允许 Gemini 直接发信」。每封都在 Gemini 核对发件人、收件人、主题和正文后再确认。
-4. 在「账户与 MCP」中可撤销本账号全部 OAuth 授权。重置 API 密钥、密码或会话密钥也会使旧授权失效。
+4. 在 `/account#mcp` 选择「撤销全部 MCP 授权」可撤销本账号的全部 MCP OAuth 授权。重置 API 密钥、密码或会话密钥也会使旧授权失效。
 
 **范围和排查**
 
@@ -84,7 +84,7 @@ API Key 连接的 MCP 工具仍仅能创建待审草稿。脚本直发使用独�
 
 ## 2. 细粒度权限策略 (`agent_policy`)
 
-所有 MCP 工具与 `/api/agent/*` 接口统一受控于 `/account` 页面的 **「AI Agent 权限策略」**（5 项独立配置）：
+所有 MCP 工具与 `/api/agent/*` 接口统一受控于 `/account#mcp` 页面的 **「AI Agent 权限策略」**（5 项独立配置）：
 
 | 策略字段 | 默认值 | 控制范围 |
 | :--- | :---: | :--- |

@@ -7,8 +7,20 @@ Security invariant: the page never parses markup from strings. Every dynamic nod
 `X-Requested-With: PrismMail` header that the CSRF middleware expects.
 """
 
+from portal_theme import portal_theme
+
+
+def render_account(edition: str, mode: str) -> str:
+    theme = portal_theme(edition, mode)
+    return (ACCOUNT_HTML
+            .replace("__EDITION__", theme.edition)
+            .replace("__MODE__", theme.mode)
+            .replace("__PORTAL_CSS__", theme.css)
+            .replace("__WORDMARK__", theme.wordmark))
+
+
 ACCOUNT_HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-edition="__EDITION__" data-theme="__MODE__">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -16,89 +28,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
   <title>账户与 MCP · PrismMail</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #f7f7f5;
-      --bg-glass: rgba(247, 247, 245, 0.84);
-      --surface: #ffffff;
-      --sunken: #efefec;
-      --hover: rgba(24, 24, 32, 0.05);
-      --text: #18181b;
-      --text-2: #52525b;
-      --muted: #8a8a93;
-      --line: rgba(24, 24, 32, 0.09);
-      --line-strong: rgba(24, 24, 32, 0.17);
-      --accent: #3355e0;
-      --accent-soft: rgba(51, 85, 224, 0.1);
-      --ring: rgba(51, 85, 224, 0.28);
-      --danger: #c43333;
-      --danger-soft: rgba(196, 51, 51, 0.09);
-      --ok: #1b7a43;
-      --ok-soft: rgba(27, 122, 67, 0.09);
-      --amber: #a85507;
-      --amber-soft: rgba(196, 110, 12, 0.12);
-      --btn-bg: #18181b;
-      --btn-ink: #fafafa;
-      --knob: #ffffff;
-      --shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 12px 40px rgba(0, 0, 0, 0.12);
-      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-      --topbar-h: 56px;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) {
-        --bg: #0f0f11;
-        --bg-glass: rgba(15, 15, 17, 0.82);
-        --surface: #18181b;
-        --sunken: #1e1e22;
-        --hover: rgba(255, 255, 255, 0.055);
-        --text: #ececee;
-        --text-2: #b3b3ba;
-        --muted: #83838c;
-        --line: rgba(255, 255, 255, 0.08);
-        --line-strong: rgba(255, 255, 255, 0.16);
-        --accent: #8fa3ff;
-        --accent-soft: rgba(143, 163, 255, 0.14);
-        --ring: rgba(143, 163, 255, 0.34);
-        --danger: #f07373;
-        --danger-soft: rgba(240, 115, 115, 0.12);
-        --ok: #62d08f;
-        --ok-soft: rgba(98, 208, 143, 0.12);
-        --amber: #f1b55c;
-        --amber-soft: rgba(241, 181, 92, 0.13);
-        --btn-bg: #ececee;
-        --btn-ink: #111113;
-        --knob: #f4f4f5;
-        --shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 16px 48px rgba(0, 0, 0, 0.55);
-      }
-    }
-    :root[data-theme="dark"] {
-      --bg: #0f0f11;
-      --bg-glass: rgba(15, 15, 17, 0.82);
-      --surface: #18181b;
-      --sunken: #1e1e22;
-      --hover: rgba(255, 255, 255, 0.055);
-      --text: #ececee;
-      --text-2: #b3b3ba;
-      --muted: #83838c;
-      --line: rgba(255, 255, 255, 0.08);
-      --line-strong: rgba(255, 255, 255, 0.16);
-      --accent: #8fa3ff;
-      --accent-soft: rgba(143, 163, 255, 0.14);
-      --ring: rgba(143, 163, 255, 0.34);
-      --danger: #f07373;
-      --danger-soft: rgba(240, 115, 115, 0.12);
-      --ok: #62d08f;
-      --ok-soft: rgba(98, 208, 143, 0.12);
-      --amber: #f1b55c;
-      --amber-soft: rgba(241, 181, 92, 0.13);
-      --btn-bg: #ececee;
-      --btn-ink: #111113;
-      --knob: #f4f4f5;
-      --shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 16px 48px rgba(0, 0, 0, 0.55);
-    }
-    :root[data-theme="light"] { color-scheme: light; }
-    :root[data-theme="dark"] { color-scheme: dark; }
+    __PORTAL_CSS__
+    :root { --topbar-h: 56px; }
 
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -134,11 +65,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       border-bottom: 1px solid var(--line);
     }
     .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; min-width: 0; flex: 0 1 auto; }
-    .brand-mark {
-      width: 20px; height: 20px; border-radius: 6px; flex: none;
-      background: conic-gradient(from 210deg, #6d83f2, #43b6c9, #9a7cf0, #e88ab0, #6d83f2);
-    }
-    .brand-name { font-weight: 650; font-size: 15px; letter-spacing: -0.01em; white-space: nowrap; }
+    .brand .wordmark { min-width: 0; flex-shrink: 1; }
+    .brand svg { max-width: 100%; }
     .brand-sub { color: var(--muted); font-size: 14px; white-space: nowrap; }
     .topbar-spacer { flex: 1 1 auto; min-width: 0; }
     .topbar-links { display: flex; align-items: center; gap: 2px; flex: none; }
@@ -169,7 +97,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       transition: background 0.15s ease, color 0.15s ease;
     }
     .sidenav a:hover { background: var(--hover); color: var(--text); }
-    .sidenav a[aria-current="page"] { background: var(--hover); color: var(--text); font-weight: 600; }
+    .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
     .sidenav .count { font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
     .sidenav .nav-sep { height: 1px; background: var(--line); margin: 10px 10px; }
     main { min-width: 0; max-width: 840px; padding-top: 40px; }
@@ -179,14 +107,14 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
     .view-head { margin-bottom: 28px; }
     .view-head.with-action { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
     .view-head.with-action > div { min-width: 0; flex: 1 1 320px; }
-    .view-head h1 { font-size: 26px; font-weight: 650; line-height: 1.2; letter-spacing: -0.018em; }
+    .view-head h1 { font-family: var(--display); font-size: 28px; font-weight: 650; line-height: 1.2; letter-spacing: -0.018em; }
     .view-head p { margin-top: 6px; color: var(--text-2); max-width: 62ch; }
     .view-head .stats { margin-top: 10px; color: var(--muted); font-size: 13.5px; }
     .stats .num { color: var(--text); font-weight: 600; }
     .block { padding: 32px 0; border-top: 1px solid var(--line); }
     .block-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
     .block-head > div { min-width: 0; flex: 1 1 300px; }
-    h2 { font-size: 16.5px; font-weight: 600; line-height: 1.35; letter-spacing: -0.005em; }
+    h2 { font-family: var(--display); font-size: 17px; font-weight: 600; line-height: 1.35; letter-spacing: -0.005em; }
     h3 { font-size: 14.5px; font-weight: 600; line-height: 1.4; }
     h4 { font-size: 13.5px; font-weight: 600; line-height: 1.4; }
     .lede { margin-top: 4px; color: var(--text-2); font-size: 14px; max-width: 64ch; }
@@ -315,11 +243,40 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       white-space: nowrap; transition: color 0.15s ease, border-color 0.15s ease;
     }
     .tab:hover { color: var(--text); }
-    .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
+    .tab[aria-selected="true"] { color: var(--accent); border-bottom-color: currentColor; font-weight: 600; }
     .tab:focus-visible { outline-offset: -2px; border-radius: 6px 6px 0 0; }
     .mcp-hint { margin-top: 10px; }
-    .oauth-actions { margin-top: 10px; }
-    .oauth-actions .btn.quiet { margin-left: -10px; }
+    .connection, .view .mcp-block {
+      padding: clamp(16px, 3vw, 26px); margin-bottom: 18px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    }
+    .connection { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .connection > div { flex: 1 1 260px; }
+    .connection svg, #oauthBlock svg { flex: none; color: var(--accent); }
+    .connection .btn, #view-mcp .btn { min-height: 38px; }
+    #view-mcp .block-head { gap: 12px; margin-bottom: 14px; }
+    #view-mcp .block-head h2 { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+    .oauth-url { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 8px 8px 16px; background: var(--sunken); border-radius: var(--control); }
+    .oauth-url code { flex: 1 1 180px; overflow-wrap: anywhere; font-size: 14px; user-select: all; }
+    .oauth-access { display: grid; gap: 10px; margin: 18px 0; }
+    .oauth-access div { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--text-2); }
+    .oauth-access dt { white-space: nowrap; color: var(--text); font-weight: 550; }
+    .oauth-actions { border-top: 1px solid var(--line); padding-top: 10px; display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; justify-content: space-between; }
+    #checkAddresses { color: var(--accent); }
+    .oauth-actions .btn { padding: 0; }
+    .sidenav a, .btn, .btn.sm, .code, .code pre, input:not(.switch), textarea, select { border-radius: var(--control); }
+    [data-edition="editorial"] .topbar { border-color: var(--line-strong); }
+    [data-edition="editorial"] .view-head { border-top: 2px solid; padding-top: 16px; }
+    [data-edition="editorial"] .view-head h1 { font-size: clamp(26px, 4vw, 34px); }
+    [data-edition="editorial"] .sidenav a[aria-current] { box-shadow: inset 3px 0 var(--vermilion); }
+    [data-edition="editorial"] .mcp-block h2 { font-size: 19px; }
+    [data-edition="editorial"] .mcp-block .block-head { border-bottom: 1px solid var(--line-strong); padding-bottom: 14px; }
+    [data-edition="apple"] .topbar { background: var(--toolbar); }
+    [data-edition="apple"] .glass { box-shadow: 0 6px 24px #1520600a; }
+    [data-edition="apple"] .tabs { background: var(--sunken); border: 0; padding: 3px; border-radius: var(--control); }
+    [data-edition="apple"] .tab { flex: 1; margin: 0; border: 0; border-radius: 9px; }
+    [data-edition="apple"] .tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 4px #0002; }
+    [data-edition="decode"] .view-head h1::before { content: ""; display: inline-block; width: .28em; height: .9em; background: var(--signal); margin-right: .4em; }
 
     /* Toolbar & lists */
     .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -466,6 +423,16 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       .owner-select { max-width: 100%; }
     }
     @media (max-width: 640px) {
+      .connection .btn, #view-mcp .btn, #view-mcp .tab { min-height: 44px; }
+      .connection .btn { width: 100%; }
+      .oauth-url { padding: 12px; }
+      .oauth-url .btn { width: 100%; }
+      #view-mcp .block-head > div { flex-basis: 100%; }
+      #view-mcp .tabs { overflow-x: auto; flex-wrap: nowrap; }
+      #view-mcp .tab { flex: none; }
+      #view-mcp .code pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; }
+      .oauth-access div { display: block; }
+      .oauth-access dt { margin-bottom: 3px; }
       .fields { grid-template-columns: minmax(0, 1fr); }
       .brand-sub, .user-chip-name, .hide-sm { display: none; }
       .view-head h1 { font-size: 23px; }
@@ -494,8 +461,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="返回 PrismMail 邮局">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-name">PrismMail</span>
+      <span class="wordmark" aria-hidden="true">__WORDMARK__</span>
       <span class="brand-sub">控制台</span>
     </a>
     <div class="topbar-spacer"></div>
@@ -512,7 +478,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
 
   <div class="shell">
     <nav class="sidenav" aria-label="控制台分区">
-      <a href="#account" data-nav="account">账户与 MCP</a>
+      <a href="#account" data-nav="account">账户设置</a>
+      <a href="#mcp" data-nav="mcp">MCP 接入</a>
       <a href="#history" data-nav="history">历史临时邮箱 <span class="count" data-count="history"></span></a>
       <div class="nav-sep" data-admin-only hidden></div>
       <a href="#members" data-nav="members" data-admin-only hidden>成员管理 <span class="count" data-count="members"></span></a>
@@ -525,8 +492,8 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       <!-- Account & MCP -->
       <section class="view" id="view-account" data-view="account" hidden>
         <header class="view-head">
-          <h1>账户与 MCP</h1>
-          <p>登录凭据、API 密钥，以及让 AI Agent 安全接入邮局所需的全部配置。</p>
+          <h1>账户设置</h1>
+          <p>管理登录凭据、邮件权限和应用连接。</p>
         </header>
 
         <div class="profile">
@@ -537,6 +504,15 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           </div>
           <dl class="profile-facts" id="meFacts"></dl>
         </div>
+
+        <section class="connection glass" aria-labelledby="h-connect">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 1 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 1 0 7 7l2-2"/></svg>
+          <div>
+            <h2 id="h-connect">MCP 接入</h2>
+            <p class="lede">连接 AI 客户端，管理授权、API 密钥和邮箱白名单。</p>
+          </div>
+          <a href="#mcp" class="btn">管理连接</a>
+        </section>
 
         <section class="block" aria-labelledby="h-cred">
           <div class="block-head">
@@ -564,7 +540,36 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           </form>
         </section>
 
-        <section class="block" aria-labelledby="h-key">
+      </section>
+
+      <section class="view" id="view-mcp" data-view="mcp" hidden>
+        <header class="view-head">
+          <h1>MCP 接入</h1>
+          <p>选择客户端支持的连接方式，按需开放邮箱权限。</p>
+        </header>
+
+        <section class="block mcp-block glass" id="oauthBlock" aria-labelledby="h-oauth" hidden>
+          <div class="block-head">
+            <div>
+              <h2 id="h-oauth">通过 OAuth 连接 <span class="tag accent">默认只读</span></h2>
+              <p class="lede">将下方地址粘贴到支持 OAuth 的客户端，回到邮局核对授权。无需提供 API 密钥。</p>
+            </div>
+          </div>
+          <div class="oauth-url">
+            <code id="oauthResource" dir="ltr"></code>
+            <button type="button" class="btn" id="copyOAuthBtn">复制地址</button>
+          </div>
+          <dl class="oauth-access">
+            <div><dt>读取邮件</dt><dd>应用可列出邮箱、搜索和阅读邮件，包括验证码和登录链接。访问范围受邮箱白名单限制。</dd></div>
+            <div><dt>直接发信</dt><dd id="geminiSendHint">此账号暂未开放 Gemini 直发。</dd></div>
+          </dl>
+          <div class="oauth-actions">
+            <button type="button" class="btn quiet" id="checkAddresses">检查邮箱白名单</button>
+            <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 授权</button>
+          </div>
+        </section>
+
+        <section class="block mcp-block glass" aria-labelledby="h-key">
           <div class="block-head">
             <div>
               <h2 id="h-key">API 密钥</h2>
@@ -583,11 +588,11 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           <div class="code"><pre id="curlPreview" tabindex="0" aria-label="curl 调用示例"></pre></div>
         </section>
 
-        <section class="block" aria-labelledby="h-mcp">
+        <section class="block mcp-block glass" aria-labelledby="h-mcp">
           <div class="block-head">
             <div>
-              <h2 id="h-mcp">60 秒接入 AI Agent（MCP）</h2>
-              <p class="lede">原生 Remote Streamable HTTP 端点。选择你的客户端，复制配置即可接入。</p>
+              <h2 id="h-mcp">使用 API 密钥连接</h2>
+              <p class="lede">选择客户端复制配置模板。查看密钥后，配置中会包含完整密钥，请勿分享。</p>
             </div>
             <button type="button" class="btn ghost sm" id="copyMcpBtn">复制配置</button>
           </div>
@@ -603,22 +608,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
           <p class="hint mcp-hint" id="mcpHint"></p>
         </section>
 
-        <section class="block" id="oauthBlock" aria-labelledby="h-oauth" hidden>
-          <div class="block-head">
-            <div>
-              <h2 id="h-oauth">MCP 授权 · OAuth</h2>
-              <p class="lede">在支持 OAuth 的客户端中填写下方地址，再回到邮局确认授权。若管理员已启用 Gemini，可从 Connectors → Custom 添加。无需复制 API 密钥。</p>
-            </div>
-            <button type="button" class="btn ghost sm" id="copyOAuthBtn">复制地址</button>
-          </div>
-          <div class="code"><pre id="oauthResource"></pre></div>
-          <p class="hint mcp-hint">默认仅允许列出邮箱、搜索和阅读邮件。请先检查下方邮箱白名单。<span id="geminiSendHint">此账号暂未开放 Gemini 直发。</span></p>
-          <div class="oauth-actions">
-            <button type="button" class="btn quiet danger-text" id="revokeOAuthBtn">撤销全部 MCP 授权</button>
-          </div>
-        </section>
-
-        <section class="block" aria-labelledby="h-policy">
+        <section class="block mcp-block glass" aria-labelledby="h-policy">
           <div class="block-head">
             <div>
               <h2 id="h-policy">AI Agent 权限策略</h2>
@@ -929,7 +919,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
     const $ = (id) => document.getElementById(id);
     const toastEl = $('toast');
 
-    const VIEWS = { account: '账户与 MCP', history: '历史临时邮箱', members: '成员管理', mailboxes: '邮箱分配' };
+    const VIEWS = { account: '账户设置', mcp: 'MCP 接入', history: '历史临时邮箱', members: '成员管理', mailboxes: '邮箱分配' };
     const ADMIN_VIEWS = new Set(['members', 'mailboxes']);
     const DEFAULT_CAP = {
       can_send: true, can_add_external: true, allow_temp_provision: true,
@@ -1294,8 +1284,6 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       if (me.is_admin) {
         $('historyLede').textContent = '所有成员已过期或已删除的临时邮箱。可按成员筛选，并一键重建为持久或临时邮箱。';
       }
-      const mode = me.variants && me.variants.color_mode;
-      if (mode === 'light' || mode === 'dark') document.documentElement.dataset.theme = mode;
     }
 
     async function revealKey() {
@@ -1892,6 +1880,9 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       });
       document.title = `${VIEWS[v]} · PrismMail`;
       const changed = state.activeView !== null && state.activeView !== v;
+      if (changed && state.activeView === 'mcp' && state.keyRevealed) {
+        setKey(maskKey(state.keyValue), false);
+      }
       state.activeView = v;
       if (changed) window.scrollTo(0, 0);
       if (window.matchMedia('(max-width: 900px)').matches) {
@@ -1912,6 +1903,10 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
       window.location.href = '/login';
     });
 
+    $('checkAddresses').addEventListener('click', () => {
+      $('polAllowedAddresses').focus({ preventScroll: true });
+      $('polAllowedAddresses').scrollIntoView({ block: 'center' });
+    });
     $('mcpTabs').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-tab]');
       if (!btn) return;
@@ -2075,7 +2070,7 @@ ACCOUNT_HTML = r"""<!DOCTYPE html>
         if (state.me.mcp_oauth_resource) {
           $('oauthResource').textContent = state.me.mcp_oauth_resource;
           if (state.me.gemini_send_available) {
-            $('geminiSendHint').textContent = '可在连接 Gemini 时单独勾选直接发信。原有只读连接需重新授权。请在 Gemini 逐封确认。';
+            $('geminiSendHint').textContent = '在 Gemini 连接时可单独勾选直发。已有只读连接需重新授权。请在 Gemini 逐封确认，邮局接到有效请求后会立即发送。';
           }
           $('oauthBlock').hidden = false;
         }

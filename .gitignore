@@ -41,6 +41,20 @@ attachments_cache/
 # Test caches
 .pytest_cache/
 **/.pytest_cache/
+coverage/
+**/coverage/
+
+# Android / Gradle / local signing
+.gradle/
+**/.gradle/
+**/android/build/
+**/android/app/build/
+**/android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
 
 # OS & editor files
 .DS_Store
