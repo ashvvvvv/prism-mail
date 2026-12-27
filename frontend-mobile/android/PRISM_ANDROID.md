@@ -52,7 +52,7 @@ WebView 远程调试由 `capacitor.config.ts` 的 `android.webContentsDebuggingE
 - 未声明 `<debug-overrides>`，TLS 证书校验全程不放松；自签证书不会被接受。
 
 ### Debug
-- 仅 Debug 构建放行明文 HTTP，便于连接本地或局域网开发服务器；生产 Release 使用独立配置，仍全面禁止明文。
+- 明文 HTTP 仅允许 `localhost`、`127.0.0.1` 和模拟器宿主机 `10.0.2.2`。其他地址（包括局域网）需使用 HTTPS。真机调试可通过 `adb reverse tcp:8000 tcp:8000` 将设备本地端口映射到开发机。
 - 信任锚点仅包含系统 CA 库，不信任用户手动安装的 CA。
 - 调试场景同样**不放松证书校验**：自签证书仍不被信任。
 
@@ -97,5 +97,5 @@ Manifest 保留 Capacitor 默认 provider（authority：`${applicationId}.filepr
 ## 9. 风险与限制
 
 - `cap sync` 后才会生成 `android/app/capacitor.build.gradle`、`android/capacitor.settings.gradle` 及 `assets/public` 等产物；首次构建前需先完成 `cap sync`。
-- Debug 允许明文 HTTP 仅用于开发调试，不应作为正式分发版本；Release 全程要求 HTTPS。
+- Debug 仅对上述本地地址允许 HTTP。Release 全程要求 HTTPS。
 - Release 未配置签名时产物为未签名 APK，不能直接上架；正式发布前需注入签名变量并验证 v2/v3 签名。

@@ -26,7 +26,7 @@
 - 请求自动携带 `X-Requested-With: PrismMail`，兼容服务端现有 CSRF 校验。
 - 仅申请 `INTERNET` 和 `ACCESS_NETWORK_STATE`，禁用 Android 自动备份。
 - Release 禁止明文 HTTP，仅信任系统 CA，不信任用户 CA，不绕过 TLS 校验。
-- Debug 允许 HTTP 仅供本地/局域网开发；Debug 同样不绕过 HTTPS 证书校验。
+- Debug 仅允许 `localhost`、`127.0.0.1` 和模拟器宿主机 `10.0.2.2` 使用 HTTP，HTTPS 证书校验与 Release 一致。
 - 不请求远程 Google Fonts，应用 HTML/CSS/JS 均打包进 APK。
 
 ## 环境
@@ -106,7 +106,7 @@ export PRISM_ANDROID_KEY_PASSWORD='replace-me'
 - 输入 `mail.example.com` 时默认补为 `https://mail.example.com`。
 - 只接受 HTTP/HTTPS 根地址，不接受账号密码、查询串、锚点或子路径。
 - 正式 Release 请部署有效公开 CA 或企业系统 CA 签发的 HTTPS 证书；自签证书默认不受信任。
-- 局域网 HTTP 仅用于 Debug 测试，登录凭据会明文传输，不应在不可信网络使用。
+- 真机连接开发机可用 `adb reverse tcp:8000 tcp:8000` 并访问 `http://127.0.0.1:8000`。按服务实际端口修改映射。局域网和公网服务器均需 HTTPS。
 
 ## 当前范围
 

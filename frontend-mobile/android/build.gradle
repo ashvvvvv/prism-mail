@@ -15,9 +15,11 @@ buildscript {
     }
 }
 
-apply from: "variables.gradle"
-
 allprojects {
+    // Capacitor plugins check project.hasProperty before reading rootProject.ext.
+    // Make those versions explicit as Gradle removes implicit parent lookups.
+    apply from: rootProject.file("variables.gradle")
+
     repositories {
         google()
         mavenCentral()

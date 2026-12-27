@@ -20,7 +20,8 @@ const config: CapacitorConfig = {
     SplashScreen: {
       launchAutoHide: false,
       backgroundColor: '#11110f',
-      androidScaleType: 'CENTER_CROP',
+      androidSplashResourceName: 'ic_launcher_foreground',
+      androidScaleType: 'CENTER',
       showSpinner: false
     },
     StatusBar: {

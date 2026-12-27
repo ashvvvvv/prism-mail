@@ -247,7 +247,7 @@ onMounted(() => {
               class="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--accent-amber)]"
             >
               <AlertTriangle class="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-              当前为未加密的 HTTP 地址，登录信息将明文传输。Release 版仅支持 HTTPS；HTTP 请仅用于 Debug 本地/局域网调试。
+              当前为未加密的 HTTP 地址，登录信息将明文传输。请改用 HTTPS。仅调试版允许通过 HTTP 连接 localhost、127.0.0.1 或 10.0.2.2。
             </p>
             <p v-if="serverError" id="pg-server-error" role="alert" class="text-[11.5px] text-[var(--accent-rose)]">
               {{ serverError }}
@@ -344,7 +344,7 @@ onMounted(() => {
             class="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--accent-amber)]"
           >
             <ShieldAlert class="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-            当前为未加密的 HTTP 地址，登录信息将明文传输。Release 版仅支持 HTTPS；HTTP 请仅用于 Debug 本地/局域网调试。
+            当前为未加密的 HTTP 地址，登录信息将明文传输。请改用 HTTPS。仅调试版允许通过 HTTP 连接 localhost、127.0.0.1 或 10.0.2.2。
           </p>
 
           <p
