@@ -16,6 +16,7 @@ from starlette.routing import Route
 import test_mcp_and_hardening as rpc
 import test_security_and_api as fx
 import mcp_oauth as oauth
+import wordmark_assets
 
 dbm = fx.database
 auth = fx.auth_portal
@@ -732,6 +733,51 @@ def test_default_443_port_and_unknown_well_known_404(site, monkeypatch):
     monkeypatch.setenv("PRISM_PUBLIC_ORIGIN", "https://mail.example.com:443")
     srv = oauth.configured_server()
     assert srv.issuer == "https://mail.example.com" and srv.host == "mail.example.com"
+
+
+@pytest.mark.parametrize("edition,light,dark,detail", [
+    ("v2", "#efefe9", "#08080a", "--prism-dot:#60A5FA"),
+    ("apple", "#eef1f8", "#121318", "--wordmark-start:#f2f4f8"),
+    ("editorial", "#F5F2EB", "#141311", "--vermilion:#E05A3F"),
+    ("decode", "#eaecef", "#101113", "--signal:#1a8bff"),
+])
+@pytest.mark.parametrize("mode", ["light", "dark", "system"])
+def test_account_and_consent_share_member_appearance(site, edition, light, dark, detail, mode):
+    web, uid = site
+    with dbm.SessionLocal() as db:
+        user = db.get(dbm.User, uid)
+        user.settings = {"ui_edition": edition, "color_mode": mode,
+                         "ui_variants": {"color_mode": "dark"}}
+        db.commit()
+    account = web.get("/account")
+    consent = web.get("/oauth/authorize", params=params(register(web)))
+    mark = getattr(wordmark_assets, f"WORDMARK_{edition.upper()}_SVG")
+    for page in (account, consent):
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "no-store"
+        assert f'data-edition="{edition}" data-theme="{mode}"' in page.text
+        assert f"--bg:{light}" in page.text and f"--bg:{dark}" in page.text
+        assert "prefers-color-scheme:dark" in page.text
+        assert detail in page.text
+        assert mark.replace(' xmlns="http://www.w3.org/2000/svg"', "") in page.text
+        assert "__WORDMARK__" not in page.text
+    assert 'href="#mcp"' in account.text and 'data-view="mcp"' in account.text
+    assert account.text.count('id="oauthBlock"') == 1
+    assert "<script" not in consent.text and 'name="send"' not in consent.text
+    assert "default-src 'none'" in consent.headers["content-security-policy"]
+
+
+def test_portal_uses_legacy_mode_and_discards_unknown_theme_strings(site):
+    web, uid = site
+    client = register(web)
+    for saved, expected in [("light", "light"), ('"><bad-mode>', "system")]:
+        with dbm.SessionLocal() as db:
+            user = db.get(dbm.User, uid)
+            user.settings = {"ui_edition": '"><bad-edition>', "ui_variants": {"color_mode": saved}}
+            db.commit()
+        for page in (web.get("/account"), web.get("/oauth/authorize", params=params(client))):
+            assert f'data-edition="v2" data-theme="{expected}"' in page.text
+            assert "<bad-" not in page.text
 
 
 def test_consent_theme_and_oauth_audit_log(site):
