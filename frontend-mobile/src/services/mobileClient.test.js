@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 
 // ---------------------------------------------------------------------------
 // Capacitor 插件 mock
@@ -86,6 +86,8 @@ function jsonResponse(payload, status = 200) {
     headers: { 'Content-Type': 'application/json' },
   })
 }
+
+afterEach(() => vi.restoreAllMocks())
 
 beforeEach(async () => {
   preferencesStore.clear()
@@ -353,6 +355,7 @@ describe('resumeSession', () => {
 describe('downloadAndShareAttachment', () => {
   it('解析附件地址、携带鉴权请求头，并清洗文件名', async () => {
     await mc.saveServerUrl('https://mail.example.com')
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     const blob = new Blob(['pdf-bytes'], { type: 'application/pdf' })
     fetchMock.mockResolvedValue(new Response(blob, { status: 200 }))
 
@@ -367,6 +370,8 @@ describe('downloadAndShareAttachment', () => {
     expect(init.credentials).toBe('include')
     expect(init.headers['X-Requested-With']).toBe('PrismMail')
     expect(result.filename).toBe('report final.pdf')
+    expect(download).toHaveBeenCalledOnce()
+    expect(download.mock.instances[0].download).toBe(result.filename)
   })
 
   it('缺少附件路径抛出 INVALID_INPUT', async () => {
@@ -391,11 +396,14 @@ describe('downloadAndShareAttachment', () => {
 
 describe('openExternal 与快照', () => {
   it('仅允许 http/https 外链', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
     await expect(mc.openExternal('ftp://example.com')).rejects.toMatchObject({
       code: 'INVALID_URL',
     })
     await expect(mc.openExternal('')).rejects.toThrow(MobileClientError)
+    expect(open).not.toHaveBeenCalled()
     await expect(mc.openExternal('https://example.com')).resolves.toBeUndefined()
+    expect(open).toHaveBeenCalledExactlyOnceWith('https://example.com/', '_blank', 'noopener')
   })
 
   it('getConnectionSnapshot 返回当前连接状态', async () => {
